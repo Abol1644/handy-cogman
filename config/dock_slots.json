@@ -1,0 +1,38 @@
+[
+  {
+    "id": "telegram",
+    "type": "telegram",
+    "name": "Telegram",
+    "path": null
+  },
+  {
+    "id": "ai",
+    "type": "url",
+    "name": "Gemini",
+    "path": "https://gemini.google.com"
+  },
+  {
+    "id": null,
+    "type": "app",
+    "name": null,
+    "path": null
+  },
+  {
+    "id": null,
+    "type": "app",
+    "name": null,
+    "path": null
+  },
+  {
+    "id": null,
+    "type": "app",
+    "name": null,
+    "path": null
+  },
+  {
+    "id": "settings",
+    "type": "settings",
+    "name": "Settings",
+    "path": null
+  }
+]

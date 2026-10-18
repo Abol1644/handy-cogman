@@ -1,6 +1,16 @@
 const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, screen } = require('electron');
 const path = require('path');
 
+// Disable Chromium background networking / update probes that cause noisy
+// SSL handshake failures on machines without direct internet access.
+app.commandLine.appendSwitch('disable-background-networking');
+app.commandLine.appendSwitch('disable-component-update');
+app.commandLine.appendSwitch('disable-domain-reliability');
+app.commandLine.appendSwitch('disable-client-side-phishing-detection');
+app.commandLine.appendSwitch('disable-sync');
+app.commandLine.appendSwitch('no-first-run');
+app.commandLine.appendSwitch('disable-features', 'Translate,OptimizationHints,MediaRouter,AutofillServerCommunication');
+
 let win = null;
 let tray = null;
 
@@ -24,12 +34,16 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
+      spellcheck: false,
+      backgroundThrottling: false,
     },
   });
   win.setAlwaysOnTop(true, 'screen-saver');
   win.setIgnoreMouseEvents(true, { forward: true });
+  // Only use a local Vite dev server; never load remote URLs.
   const devUrl = process.env.VITE_DEV_SERVER_URL;
-  if (devUrl) {
+  const localDev = devUrl && /^http:\/\/(127\.0\.0\.1|localhost):\d+/.test(devUrl);
+  if (localDev) {
     win.loadURL(devUrl);
   } else {
     win.loadFile(path.join(__dirname, '../dist/index.html'));

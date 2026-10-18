@@ -8,6 +8,32 @@ import ShutdownModal from './components/ShutdownModal'
 const WS_URL = 'ws://127.0.0.1:8765'
 const DWELL_MS = 1000
 
+class ErrorBoundary extends React.Component<{ children: React.ReactNode }, { hasError: boolean }> {
+  constructor(props: any) {
+    super(props)
+    this.state = { hasError: false }
+  }
+  static getDerivedStateFromError() {
+    return { hasError: true }
+  }
+  componentDidCatch(err: any) {
+    // Keep the overlay alive even if a child component throws.
+    console.error('Overlay error:', err)
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="pointer-events-none fixed inset-x-0 top-2 flex justify-center">
+          <div className="rounded-full border border-red-500/30 bg-black/80 px-4 py-1 text-[11px] text-red-300">
+            UI recovered
+          </div>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
+
 export default function App() {
   const [state, setState] = useState<any>(null)
   const [connected, setConnected] = useState(false)
@@ -111,18 +137,20 @@ export default function App() {
   }, [cursor.active, mode])
 
   return (
-    <div className="app-root">
-      <VirtualCursor cursor={cursor} dwell={dwell} rippleKey={rippleKey} />
-      <DynamicIsland state={state} connected={connected} />
-      {mode === 'DOCK' && (
-        <AppDock state={state} send={send} handHoverId={handHoverId} />
-      )}
-      {mode === 'SHUTTER' && (
-        <ShutterStudio state={state} hands={hands} send={send} handHoverId={handHoverId} />
-      )}
-      {mode === 'SHUTDOWN_COUNTDOWN' && (
-        <ShutdownModal state={state} send={send} handHoverId={handHoverId} />
-      )}
-    </div>
+    <ErrorBoundary>
+      <div className="app-root">
+        <VirtualCursor cursor={cursor} dwell={dwell} rippleKey={rippleKey} />
+        <DynamicIsland state={state} connected={connected} />
+        {mode === 'DOCK' && (
+          <AppDock state={state} send={send} handHoverId={handHoverId} />
+        )}
+        {mode === 'SHUTTER' && (
+          <ShutterStudio state={state} hands={hands} send={send} handHoverId={handHoverId} />
+        )}
+        {mode === 'SHUTDOWN_COUNTDOWN' && (
+          <ShutdownModal state={state} send={send} handHoverId={handHoverId} />
+        )}
+      </div>
+    </ErrorBoundary>
   )
 }

@@ -1,25 +1,33 @@
-const { app, BrowserWindow, ipcMain, dialog, Tray, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, screen } = require('electron');
 const path = require('path');
 
 let win = null;
 let tray = null;
 
 function createWindow() {
+  const display = screen.getPrimaryDisplay();
+  const { x, y, width, height } = display.bounds;
   win = new BrowserWindow({
-    fullscreen: true,
+    x,
+    y,
+    width,
+    height,
     transparent: true,
     frame: false,
     alwaysOnTop: true,
-    skipTaskbar: true,
-    hasShadow: false,
+    skipTaskbar: false,
     resizable: false,
+    hasShadow: false,
+    backgroundColor: '#00000000',
+    fullscreenable: false,
     webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
+      preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
     },
   });
   win.setAlwaysOnTop(true, 'screen-saver');
+  win.setIgnoreMouseEvents(true, { forward: true });
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   if (devUrl) {
     win.loadURL(devUrl);
@@ -30,15 +38,17 @@ function createWindow() {
 
 app.whenReady().then(() => {
   createWindow();
-  tray = new Tray(path.join(__dirname, 'icon.png'));
-  const ctx = Menu.buildFromTemplate([
-    { label: 'Open Dock', click: () => win && win.webContents.send('cmd', { action: 'set_mode', mode: 'DOCK' }) },
-    { label: 'Shutter Studio', click: () => win && win.webContents.send('cmd', { action: 'start_shutter' }) },
-    { label: 'Unlock Vol/Bright', click: () => win && win.webContents.send('cmd', { action: 'toggle_control' }) },
-    { type: 'separator' },
-    { label: 'Quit', click: () => app.quit() },
-  ]);
-  tray.setContextMenu(ctx);
+  try {
+    tray = new Tray(path.join(__dirname, 'icon.png'));
+    const ctx = Menu.buildFromTemplate([
+      { label: 'Open Dock', click: () => win && win.webContents.send('cmd', { action: 'set_mode', mode: 'DOCK' }) },
+      { label: 'Shutter Studio', click: () => win && win.webContents.send('cmd', { action: 'start_shutter' }) },
+      { label: 'Unlock Vol/Bright', click: () => win && win.webContents.send('cmd', { action: 'toggle_control' }) },
+      { type: 'separator' },
+      { label: 'Quit', click: () => app.quit() },
+    ]);
+    tray.setContextMenu(ctx);
+  } catch (e) {}
 });
 
 ipcMain.on('set-ignore-mouse-events', (event, ignore, options) => {

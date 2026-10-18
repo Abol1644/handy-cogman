@@ -1,6 +1,6 @@
 import React from 'react'
 
-export default function ShutdownModal({ state, send }: any) {
+export default function ShutdownModal({ state, send, handHoverId }: any) {
   const remaining = state?.shutdown?.remaining ?? 0
   const dryRun = state?.shutdown?.dry_run
   const pct = Math.max(0, Math.min(1, remaining / 5))
@@ -26,7 +26,10 @@ export default function ShutdownModal({ state, send }: any) {
           </text>
         </svg>
         <button
-          className="px-6 py-3 rounded-xl bg-white/15 text-white hover:bg-white/25"
+          data-interactive="true"
+          data-id="shutdown-cancel"
+          data-hand-hover={handHoverId === 'shutdown-cancel'}
+          className="px-6 py-3 rounded-xl bg-white/15 text-white hover:bg-white/25 data-[hand-hover=true]:ring-4 data-[hand-hover=true]:ring-cyan-300/70"
           onClick={() => send({ action: 'cancel_shutdown' })}
         >
           Cancel (ESC / Tap)

@@ -5,6 +5,7 @@ import argparse
 import asyncio
 import ctypes
 import json
+import math
 import os
 import subprocess
 import sys
@@ -22,7 +23,7 @@ from src.vision.hand_tracker import HandTracker  # noqa: E402
 from src.gestures.gesture_engine import GestureEngine  # noqa: E402
 from src.gestures.custom_gestures import CustomGestureManager, SHUTTER_SLOTS  # noqa: E402
 from src.controllers.system_control import AudioController, BrightnessController  # noqa: E402
-from src.controllers.app_launcher import AppLauncher  # noqa: E402
+from src.controllers.app_launcher import AppLauncher, IndexTapDetector  # noqa: E402
 from src.bridge.ws_server import BridgeServer  # noqa: E402
 
 MODEL_PATH = os.path.join(ROOT, "models", "hand_landmarker.task")
@@ -174,11 +175,16 @@ def run_check() -> int:
         dist = os.path.join(UI_DIR, "dist")
         # Do not force build here; just verify npm exists and project scaffolded.
         assert os.path.exists(os.path.join(UI_DIR, "package.json")), "ui-electron/package.json missing"
+        electron_bin = os.path.join(UI_DIR, "node_modules", ".bin", "electron.cmd")
+        assert os.path.exists(electron_bin), f"electron binary missing: {electron_bin}"
+        ver = subprocess.run([electron_bin, "--version"], cwd=UI_DIR, capture_output=True, text=True, shell=True)
+        assert ver.returncode == 0, f"electron --version failed: {ver.stderr}"
         # Run production build to ensure zero TS/Vite errors.
         build = subprocess.run(["npm", "run", "build"], cwd=UI_DIR, capture_output=True, text=True, shell=True)
         if build.returncode != 0:
             raise RuntimeError(build.stderr[-500:] or build.stdout[-500:])
         assert os.path.exists(os.path.join(UI_DIR, "dist", "index.html")), "dist/index.html missing"
+        print(f"[check] Electron binary: {ver.stdout.strip()}")
         print("[check] Electron project: build OK")
     except Exception as exc:  # noqa: BLE001
         print(f"[check] Electron project: FAIL - {exc}")
@@ -248,11 +254,16 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
     electron_proc = None
     if not backend_only:
         try:
-            electron_proc = subprocess.Popen(
-                ["npm", "run", "dev"],
-                cwd=UI_DIR,
-                shell=True,
-            )
+            electron_bin = os.path.join(UI_DIR, "node_modules", ".bin", "electron.cmd")
+            dist_index = os.path.join(UI_DIR, "dist", "index.html")
+            if not os.path.exists(dist_index):
+                print("[backend] Building Electron renderer...")
+                subprocess.run(["npm", "run", "build"], cwd=UI_DIR, shell=True, check=False)
+            if os.path.exists(electron_bin):
+                electron_proc = subprocess.Popen([electron_bin, "."], cwd=UI_DIR, shell=True)
+                print("[backend] Electron overlay launched.")
+            else:
+                print(f"[backend] Electron binary not found at {electron_bin}")
         except Exception as exc:
             print(f"[backend] Failed to spawn Electron: {exc}")
 
@@ -270,6 +281,12 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
     shutter_features = []
     shutter_flash_text = None
     shutter_flash_until = 0.0
+
+    # dock virtual cursor state
+    dock_tap = IndexTapDetector(min_hold=0.12, max_hold=1.0, cooldown=0.4)
+    dock_cx, dock_cy = 0.5, 0.5
+    dock_anchor = None
+    click_until = 0.0
 
     # air media tracking
     index_x_history = []
@@ -407,16 +424,51 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
             hovered_slot = None
             if mode == "DOCK":
                 hand = hands[0] if hands else None
+                base_pointer = False
+                index_ext = False
+                index_ratio = None
+                thumb_touch = False
                 if hand:
-                    mir_px = [(frame.shape[1]-1-x, y) for (x, y) in hand.get("landmarks_px", [])]
-                    mir_hand = dict(hand)
-                    mir_hand["landmarks_px"] = mir_px
-                    app_launcher.update_pointer(mir_hand, frame.shape, now)
-                    cursor_x, cursor_y = app_launcher.cursor_x, app_launcher.cursor_y
-                    cursor_active = app_launcher.base_pointer
-                    # hovered slot
+                    fs = hand.get("finger_states") or [False] * 5
+                    base_pointer = not (fs[2] or fs[3] or fs[4])
+                    index_ext = bool(fs[1])
+                    mir_px = [(frame.shape[1] - 1 - x, y) for (x, y) in hand.get("landmarks_px", [])]
+                    if len(mir_px) > 8:
+                        ix, iy = mir_px[6]
+                        m = 0.12
+                        nx = ix / max(1.0, float(frame.shape[1]))
+                        ny = iy / max(1.0, float(frame.shape[0]))
+                        rx = max(0.0, min(1.0, (nx - m) / (1 - 2 * m)))
+                        ry = max(0.0, min(1.0, (ny - m) / (1 - 2 * m)))
+                        if base_pointer:
+                            if index_ext:
+                                if dock_anchor is not None:
+                                    dock_cx, dock_cy = dock_anchor
+                                else:
+                                    dock_cx = 0.35 * rx + 0.65 * dock_cx
+                                    dock_cy = 0.35 * ry + 0.65 * dock_cy
+                            else:
+                                if dock_anchor is None:
+                                    dock_anchor = (dock_cx, dock_cy)
+                        # extension ratio: tip(8) to mcp(5) distance
+                        try:
+                            tip = mir_px[8]
+                            mcp = mir_px[5]
+                            palm = math.hypot(mir_px[9][0] - mir_px[0][0], mir_px[9][1] - mir_px[0][1])
+                            index_ratio = math.hypot(tip[0] - mcp[0], tip[1] - mcp[1]) / max(1.0, palm)
+                            # thumb touches index PIP(6)
+                            thumb_touch = math.hypot(mir_px[4][0] - mir_px[6][0], mir_px[4][1] - mir_px[6][1]) < 0.18 * palm
+                        except Exception:
+                            pass
+                        if index_ext:
+                            dock_anchor = None
+                    cursor_active = base_pointer
+                    cursor_x, cursor_y = dock_cx, dock_cy
                     hovered_slot = _dock_hit_test(cursor_x, cursor_y)
-                    app_launcher.hovered_index = hovered_slot
+                    event = dock_tap.update(index_ext, base_pointer, now, index_ratio=index_ratio, thumb_index_touch=thumb_touch)
+                    if event == "click":
+                        click_until = now + 0.15
+                cursor_clicking = now < click_until
 
             # air media detection
             if hands and (now - last_media) > 1.0:

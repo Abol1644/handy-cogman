@@ -1,7 +1,16 @@
 import React, { useEffect, useRef } from 'react'
 
-export default function ShutterStudio({ state, hands, send }: any) {
+const SLOTS = [
+  'toggle_app_menu',
+  'toggle_control_mode',
+  'system_shutdown',
+  'system_lock',
+  'toggle_mute',
+]
+
+export default function ShutterStudio({ state, hands, send, handHoverId }: any) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+
   useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
@@ -13,13 +22,16 @@ export default function ShutterStudio({ state, hands, send }: any) {
     const hand = hands?.[0]
     if (hand?.landmarks) {
       const pts = hand.landmarks.map((l: any) => ({ x: l.x * canvas.width, y: l.y * canvas.height }))
-      ctx.strokeStyle = '#22d3ee'
-      ctx.lineWidth = 2
+      ctx.shadowColor = '#22d3ee'
+      ctx.shadowBlur = 12
+      ctx.strokeStyle = '#67e8f9'
+      ctx.lineWidth = 2.5
       const connections = [
-        [0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
-        [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17],
+        [0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8],
+        [5, 9], [9, 10], [10, 11], [11, 12], [9, 13], [13, 14], [14, 15],
+        [15, 16], [13, 17], [17, 18], [18, 19], [19, 20], [0, 17],
       ]
-      for (const [a,b] of connections) {
+      for (const [a, b] of connections) {
         if (pts[a] && pts[b]) {
           ctx.beginPath()
           ctx.moveTo(pts[a].x, pts[a].y)
@@ -27,41 +39,74 @@ export default function ShutterStudio({ state, hands, send }: any) {
           ctx.stroke()
         }
       }
+      ctx.shadowBlur = 16
       for (const pt of pts) {
         ctx.beginPath()
-        ctx.arc(pt.x, pt.y, 3, 0, Math.PI * 2)
+        ctx.arc(pt.x, pt.y, 4, 0, Math.PI * 2)
         ctx.fillStyle = '#a7f3d0'
         ctx.fill()
       }
+      ctx.shadowBlur = 0
     }
   }, [hands])
 
-  const slots = ['toggle_app_menu', 'toggle_control_mode', 'system_shutdown', 'system_lock', 'toggle_mute']
+  const countdown = state?.shutter?.countdown || 0
+  const active = state?.shutter?.active
+  const selected = state?.shutter?.selected_slot
+  const status = state?.shutter?.status
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-      <div className="w-[720px] h-[480px] rounded-3xl bg-zinc-900/80 border border-white/10 shadow-2xl p-6 flex gap-6">
-        <canvas ref={canvasRef} className="w-1/2 h-full rounded-2xl bg-black/40" />
-        <div className="w-1/2 flex flex-col gap-3">
-          <h2 className="text-white text-xl font-semibold">Shutter Studio</h2>
-          <p className="text-white/60 text-sm">Hold pose for 3s to bind.</p>
-          {slots.map((s) => (
-            <button
-              key={s}
-              className="px-4 py-2 rounded-xl bg-white/10 text-white hover:bg-white/20 text-left"
-              onClick={() => send({ action: 'start_shutter', slot_name: s })}
-            >
-              {s}
-            </button>
-          ))}
-          <button
-            className="mt-auto px-4 py-2 rounded-xl bg-red-500/30 text-white"
-            onClick={() => send({ action: 'cancel_shutter' })}
-          >
-            Cancel
-          </button>
-          {state?.shutter?.status && <div className="text-emerald-400 text-sm">{state.shutter.status}</div>}
+    <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center pt-[300px]">
+      <div className="pointer-events-auto w-[760px] rounded-[28px] border border-white/10 bg-zinc-950/85 p-6 shadow-2xl backdrop-blur-2xl">
+        <div className="mb-4 flex items-center justify-between">
+          <h2 className="text-lg font-semibold tracking-wide text-white">Shutter Studio</h2>
+          <span className="text-xs text-white/50">Hold pose for 3s to bind</span>
         </div>
+        <div className="flex gap-6">
+          <div className="relative h-[300px] w-1/2 overflow-hidden rounded-2xl border border-cyan-400/20 bg-black/50">
+            <canvas ref={canvasRef} className="h-full w-full" />
+            {active && (
+              <div className="absolute inset-0 flex items-center justify-center">
+                <div className="text-5xl font-bold text-cyan-300">{countdown.toFixed(1)}s</div>
+              </div>
+            )}
+          </div>
+          <div className="flex w-1/2 flex-col gap-2">
+            {SLOTS.map((s) => {
+              const id = `shutter-${s}`
+              const hovered = handHoverId === id
+              const isSel = selected === s
+              return (
+                <button
+                  key={s}
+                  data-interactive="true"
+                  data-id={id}
+                  data-hand-hover={hovered}
+                  onClick={() => send({ action: 'start_shutter', slot_name: s })}
+                  className={`rounded-xl border px-4 py-2 text-left text-sm transition ${
+                    isSel
+                      ? 'border-cyan-300 bg-cyan-400/20 text-cyan-100'
+                      : hovered
+                      ? 'border-cyan-300/70 bg-white/15 text-white'
+                      : 'border-white/10 bg-white/5 text-white/80 hover:bg-white/10'
+                  }`}
+                >
+                  {s}
+                </button>
+              )
+            })}
+            <button
+              data-interactive="true"
+              data-id="shutter-cancel"
+              data-hand-hover={handHoverId === 'shutter-cancel'}
+              onClick={() => send({ action: 'cancel_shutter' })}
+              className="mt-auto rounded-xl bg-red-500/25 px-4 py-2 text-sm text-red-100 hover:bg-red-500/35"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+        {status && <div className="mt-3 text-sm font-semibold text-emerald-400">{status}</div>}
       </div>
     </div>
   )

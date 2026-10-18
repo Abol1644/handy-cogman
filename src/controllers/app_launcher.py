@@ -33,31 +33,60 @@ class IndexTapDetector:
         self.state = "up"  # up | down
         self.down_start: Optional[float] = None
         self.last_click: float = 0.0
+        self.ratio_baseline: Optional[float] = None
+        self.ratio_drop_threshold: float = 0.22
 
-    def update(self, index_extended: bool, pointer_active: bool, now: float) -> Optional[str]:
+    def _reset(self) -> None:
+        self.state = "up"
+        self.down_start = None
+        self.ratio_baseline = None
+
+    def update(
+        self,
+        index_extended: bool,
+        pointer_active: bool,
+        now: float,
+        index_ratio: Optional[float] = None,
+        thumb_index_touch: bool = False,
+    ) -> Optional[str]:
         if not pointer_active:
-            self.state = "up"
-            self.down_start = None
+            self._reset()
             return None
 
+        cooldown_ok = (now - self.last_click) >= self.cooldown
+
+        # Thumb-side click: thumb tip touches index PIP/MCP.
+        if thumb_index_touch and cooldown_ok:
+            self.last_click = now
+            self._reset()
+            return "click"
+
+        # Ratio-drop click: index extension ratio drops >= 22% while anchored.
+        if index_ratio is not None:
+            if index_extended:
+                self.ratio_baseline = index_ratio
+            elif self.ratio_baseline is not None and self.ratio_baseline > 1e-6:
+                drop = (self.ratio_baseline - index_ratio) / self.ratio_baseline
+                if drop >= self.ratio_drop_threshold and cooldown_ok:
+                    self.last_click = now
+                    self._reset()
+                    return "click"
+
+        # Fallback bend/unbend state machine.
         if index_extended:
             if self.state == "down" and self.down_start is not None:
                 dt = now - self.down_start
-                if self.min_hold <= dt <= self.max_hold and (now - self.last_click) >= self.cooldown:
+                if self.min_hold <= dt <= self.max_hold and cooldown_ok:
                     self.last_click = now
-                    self.state = "up"
-                    self.down_start = None
+                    self._reset()
                     return "click"
-                self.state = "up"
-                self.down_start = None
+                self._reset()
         else:
             if self.state == "up":
                 self.state = "down"
                 self.down_start = now
             elif self.state == "down" and self.down_start is not None and (now - self.down_start) > self.max_hold:
-                # Held too long: cancel.
-                self.state = "up"
-                self.down_start = None
+                self._reset()
         return None
 
 

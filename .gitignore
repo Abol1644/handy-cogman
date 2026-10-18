@@ -3,3 +3,6 @@ models/*.task
 __pycache__/
 *.pyc
 .env
+
+ui-electron/node_modules/
+ui-electron/dist/

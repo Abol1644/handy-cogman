@@ -43,7 +43,7 @@ export default function AppDock({ state, send, handHoverId }: any) {
     const slot = slots[i]
     if (i >= 2 && i <= 4 && (!slot || !slot.path)) {
       const res = await (window as any).electronAPI?.pickApp()
-      if (res?.path) send({ action: 'assign_slot', index: i, path: res.path })
+      if (res?.path) send({ action: 'assign_slot', index: i, path: res.path, icon: res.icon })
       return
     }
     send({ action: 'trigger_slot', index: i })

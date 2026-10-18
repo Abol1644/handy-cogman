@@ -304,14 +304,13 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                     mode = str(cmd.get("mode", mode))
                 elif action == "trigger_slot":
                     idx = int(cmd.get("index", -1))
-                    # slot triggering is handled by Electron UI / Python dock slots
-                    pass
+                    _launch_dock_slot(idx, CONFIG_DIR)
                 elif action == "assign_slot":
                     idx = int(cmd.get("index", -1))
                     path = cmd.get("path")
-                    if 2 <= idx <= 4 and path:
-                        # update dock_slots.json via app_launcher? use bridge state later
-                        pass
+                    icon = cmd.get("icon")
+                    if 0 <= idx < 6 and path:
+                        _assign_dock_slot(idx, path, icon, CONFIG_DIR)
                 elif action == "start_shutter":
                     mode = "SHUTTER_SELECT"
                 elif action == "cancel_shutter":
@@ -423,7 +422,15 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
             cursor_clicking = False
             hovered_slot = None
             if mode == "DOCK":
-                hand = hands[0] if hands else None
+                # Support either/both hands: pick the first hand in pointer posture.
+                hand = None
+                for h in hands:
+                    fs = h.get("finger_states") or [False] * 5
+                    if not (fs[2] or fs[3] or fs[4]):
+                        hand = h
+                        break
+                if hand is None and hands:
+                    hand = hands[0]
                 base_pointer = False
                 index_ext = False
                 index_ratio = None
@@ -579,6 +586,81 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
             except Exception:
                 pass
     return 0
+
+
+def _load_dock_slots(config_dir):
+    path = os.path.join(config_dir, "dock_slots.json")
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, list) and len(data) == 6:
+                return data
+        except Exception:
+            pass
+    return None
+
+
+def _save_dock_slots(config_dir, slots):
+    path = os.path.join(config_dir, "dock_slots.json")
+    os.makedirs(config_dir, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(slots, f, indent=2)
+
+
+def _assign_dock_slot(index, path, icon, config_dir):
+    slots = _load_dock_slots(config_dir)
+    if slots is None:
+        from src.ui.overlay import _default_dock_slots
+        slots = _default_dock_slots()
+    if index < 0 or index >= len(slots):
+        return
+    slot = slots[index]
+    slot["path"] = path
+    slot["name"] = os.path.splitext(os.path.basename(path))[0]
+    if icon:
+        slot["iconDataUrl"] = icon
+    if slot.get("type") in (None, "app"):
+        slot["type"] = "app"
+    _save_dock_slots(config_dir, slots)
+
+
+def _launch_dock_slot(index, config_dir):
+    slots = _load_dock_slots(config_dir)
+    if not slots or index < 0 or index >= len(slots):
+        return
+    slot = slots[index]
+    stype = slot.get("type")
+    path = slot.get("path")
+    try:
+        if stype == "telegram":
+            if not path:
+                import os as _os
+                candidates = [
+                    _os.path.expandvars(r"%APPDATA%\Telegram Desktop\Telegram.exe"),
+                    r"C:\Program Files\Telegram Desktop\Telegram.exe",
+                ]
+                for c in candidates:
+                    if _os.path.exists(c):
+                        path = c
+                        break
+            if path:
+                os.startfile(path)
+        elif stype == "url":
+            os.startfile(path or "https://gemini.google.com")
+        elif stype == "settings":
+            pass
+        elif path:
+            if str(path).lower().endswith((".bat", ".cmd")):
+                subprocess.Popen([path], shell=True)
+            else:
+                os.startfile(path)
+    except Exception:
+        try:
+            if path:
+                os.startfile(path)
+        except Exception:
+            pass
 
 
 def _dock_hit_test(cx, cy):

@@ -17,6 +17,13 @@ A real-time, low-latency **Hand Gesture System Assistant** for Windows powered b
 - 🎯 **Anti-Jitter & Lock Mechanism:** Exponential Moving Average (EMA) smoothing and deadzones to prevent accidental triggers during casual hand movements.
 - 🖥️ **Sleek HUD Overlay:** On-screen visual feedback displaying active gestures, percentage bars, landmark tracking, and live FPS.
 
+### Phase 2 (Current)
+- Shutter Mode: press s, choose slots 1-4, hold pose for 3s to record a custom gesture.
+- Interactive App Launcher: gesture or m toggles menu; index-finger pointer + index tap click.
+- System Actions: lock workstation, safe 5s shutdown countdown, mute toggle.
+- Trigger Mode: default STANDBY; press `v`/SPACE or bind `toggle_control_mode` to unlock Vol/Bright; auto-locks after 5s idle.
+- Config files: config/apps.json, config/custom_gestures.json.
+
 ### Roadmap (Upcoming)
 - [ ] **Phase 2 — Interactive App Launcher:** Summon an on-screen radial/grid menu with a gesture and pinch-to-select favorite apps.
 - [ ] **Phase 3 — System Power & Media Actions:** Quick gestures for Play/Pause, Next/Prev track, Lock Screen, and safe Shutdown confirmation.

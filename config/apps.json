@@ -1,0 +1,41 @@
+{
+  "apps": [
+    {
+      "id": "calculator",
+      "name": "Calculator",
+      "type": "exe",
+      "path": "calc.exe"
+    },
+    {
+      "id": "notepad",
+      "name": "Notepad",
+      "type": "exe",
+      "path": "notepad.exe"
+    },
+    {
+      "id": "explorer",
+      "name": "Explorer",
+      "type": "exe",
+      "path": "explorer.exe"
+    },
+    {
+      "id": "terminal",
+      "name": "Terminal",
+      "type": "exe",
+      "path": "wt.exe",
+      "fallback": "cmd.exe"
+    },
+    {
+      "id": "browser",
+      "name": "Browser",
+      "type": "url",
+      "path": "https://google.com"
+    },
+    {
+      "id": "close_menu",
+      "name": "Close Menu",
+      "type": "action",
+      "action": "close_menu"
+    }
+  ]
+}

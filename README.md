@@ -17,6 +17,11 @@ A real-time, low-latency **Hand Gesture System Assistant** for Windows powered b
 - 🎯 **Anti-Jitter & Lock Mechanism:** Exponential Moving Average (EMA) smoothing and deadzones to prevent accidental triggers during casual hand movements.
 - 🖥️ **Sleek HUD Overlay:** On-screen visual feedback displaying active gestures, percentage bars, landmark tracking, and live FPS.
 
+### Next-Gen UI (Current)
+- Electron + React + Vite + Tailwind + Framer Motion overlay in ui-electron/.
+- Python backend streams state over WebSocket ws://127.0.0.1:8765.
+- Run python main.py (backend + Electron) or python main.py --backend-only.
+
 ### Phase 2 (Current)
 - Shutter Mode: press s, choose slots 1-4, hold pose for 3s to record a custom gesture.
 - Interactive App Launcher: gesture or m toggles menu; index-finger pointer + index tap click.

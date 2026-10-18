@@ -33,6 +33,11 @@ handy-cogman/
 
 Pinch distance (thumb tip 4 to index tip 8) maps to 0..100 via ratio to frame width. EMA smoothing (alpha ~0.35) + deadzone (~2%) prevent jitter. Active only when middle/ring/pinky are folded/neutral.
 
+## Next-Gen UI Architecture
+- Python backend runs vision + WebSocket bridge on ws://127.0.0.1:8765.
+- Electron + React + Vite + Tailwind + Framer Motion overlay in ui-electron/.
+- `python main.py` starts backend and spawns Electron; `--backend-only` for UI dev.
+
 ## Mandatory Stage-Commit Rule
 - After completing each major phase/stage, create a clean atomic Git commit before starting the next stage.
 - Do not mix unrelated phase changes in a single commit when avoidable.

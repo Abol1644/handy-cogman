@@ -5,3 +5,4 @@ comtypes>=1.4
 screen-brightness-control>=0.24
 numpy>=1.26
 PySide6>=6.7
+websockets>=12.0

@@ -1,5 +1,18 @@
 const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, screen } = require('electron');
 const path = require('path');
+const fs = require('fs');
+
+const LOG_PATH = path.join(__dirname, '..', 'electron-debug.log');
+function dlog(...args) {
+  try {
+    fs.appendFileSync(LOG_PATH, `[${new Date().toISOString()}] ${args.join(' ')}\n`);
+  } catch (e) {}
+}
+
+// Transparent frameless windows on Windows are far more stable without GPU
+// compositing (prevents intermittent renderer crashes / disappearing UI).
+app.disableHardwareAcceleration();
+app.commandLine.appendSwitch('disable-gpu-compositing');
 
 // Disable Chromium background networking / update probes that cause noisy
 // SSL handshake failures on machines without direct internet access.
@@ -40,6 +53,26 @@ function createWindow() {
   });
   win.setAlwaysOnTop(true, 'screen-saver');
   win.setIgnoreMouseEvents(true, { forward: true });
+
+  dlog('window created', JSON.stringify({ x, y, width, height }));
+  win.webContents.on('console-message', (_e, level, message, line, source) => {
+    dlog('CONSOLE', String(level), message, `${source}:${line}`);
+  });
+  win.webContents.on('render-process-gone', (_e, details) => {
+    dlog('RENDER_GONE', JSON.stringify(details));
+    // Auto-recover the overlay if the renderer crashes.
+    try {
+      setTimeout(() => {
+        if (!win.isDestroyed()) win.reload();
+      }, 500);
+    } catch (e) {}
+  });
+  win.webContents.on('did-fail-load', (_e, code, desc, url) => {
+    dlog('DID_FAIL_LOAD', String(code), desc, String(url));
+  });
+  win.webContents.on('did-finish-load', () => {
+    dlog('DID_FINISH_LOAD');
+  });
   // Only use a local Vite dev server; never load remote URLs.
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   const localDev = devUrl && /^http:\/\/(127\.0\.0\.1|localhost):\d+/.test(devUrl);

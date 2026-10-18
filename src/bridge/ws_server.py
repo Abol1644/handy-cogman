@@ -43,13 +43,20 @@ class BridgeServer:
 
         try:
             self._loop.run_until_complete(runner())
+        except OSError as exc:
+            print(f"[bridge] Could not bind ws://{self.host}:{self.port} ({exc}). "
+                  f"Another instance may be running.")
         finally:
             try:
                 if self._server is not None:
                     self._server.close()
             except Exception:
                 pass
-            self._loop.close()
+            try:
+                self._loop.close()
+            except Exception:
+                pass
+            self._loop = None
 
     async def _handler(self, websocket) -> None:
         self.clients.add(websocket)

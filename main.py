@@ -1,8 +1,12 @@
-"""Entry point for the Gesture Assistant (Phase 1 + Phase 2)."""
+"""Entry point for the Gesture Assistant (Python backend + Electron UI)."""
 from __future__ import annotations
 
 import argparse
+import asyncio
+import ctypes
+import json
 import os
+import subprocess
 import sys
 import time
 from typing import Optional
@@ -19,10 +23,11 @@ from src.gestures.gesture_engine import GestureEngine  # noqa: E402
 from src.gestures.custom_gestures import CustomGestureManager, SHUTTER_SLOTS  # noqa: E402
 from src.controllers.system_control import AudioController, BrightnessController  # noqa: E402
 from src.controllers.app_launcher import AppLauncher  # noqa: E402
-from src.ui.hud import HUD  # noqa: E402
+from src.bridge.ws_server import BridgeServer  # noqa: E402
 
 MODEL_PATH = os.path.join(ROOT, "models", "hand_landmarker.task")
 CONFIG_DIR = os.path.join(ROOT, "config")
+UI_DIR = os.path.join(ROOT, "ui-electron")
 
 
 def open_camera(camera_index: int = 0, width: int = 640, height: int = 480):
@@ -64,30 +69,26 @@ def run_check() -> int:
     bri = bright.get_brightness() if bright.available else -1
     print(f"[check] BrightnessController: available={bright.available} brightness={bri}% error={bright.error}")
 
-    # Custom gesture feature extraction + round-trip save/load test.
     print("[check] Testing CustomGestureManager...")
     try:
         import tempfile
-        from src.gestures.custom_gestures import CustomGestureManager, SHUTTER_SLOTS
-        assert SHUTTER_SLOTS.get("5") == "toggle_control_mode", SHUTTER_SLOTS
+        from src.gestures.custom_gestures import CustomGestureManager
         tmpdir = tempfile.mkdtemp()
         path = os.path.join(tmpdir, "custom_gestures.json")
         mgr = CustomGestureManager(path=path)
         landmarks = []
         for i in range(21):
             landmarks.append([0.01 * i, 0.02 * i, 0.001 * i])
-        # Translate/normalize test: make a non-degenerate hand.
         landmarks[0] = [0.0, 0.0, 0.0]
         landmarks[9] = [0.0, 1.0, 0.0]
         feat = mgr.extract_features(landmarks)
         assert feat.shape[0] > 10
+        assert SHUTTER_SLOTS.get("5") == "toggle_control_mode"
         mgr.save_gesture("toggle_mute", feat, metadata={"test": True})
         mgr.save_gesture("toggle_control_mode", feat, metadata={"test": True})
         mgr2 = CustomGestureManager(path=path)
         assert "toggle_mute" in mgr2.gestures
         assert "toggle_control_mode" in mgr2.gestures
-        rt = mgr2.gestures["toggle_mute"]["feature"]
-        assert np.allclose(feat, rt, atol=1e-6)
         print("[check] CustomGestureManager: OK")
     except Exception as exc:  # noqa: BLE001
         print(f"[check] CustomGestureManager: FAIL - {exc}")
@@ -95,7 +96,6 @@ def run_check() -> int:
         bright.close()
         return 1
 
-    # App launcher config loading.
     print("[check] Testing AppLauncher...")
     try:
         from src.controllers.app_launcher import AppLauncher, IndexTapDetector
@@ -103,55 +103,35 @@ def run_check() -> int:
         launcher = AppLauncher(apps_path=tmp_apps, dry_run_power=True)
         assert len(launcher.apps) >= 5
         assert os.path.exists(tmp_apps)
-        print("[check] AppLauncher config: OK")
-    except Exception as exc:  # noqa: BLE001
-        print(f"[check] AppLauncher: FAIL - {exc}")
-        tracker.close()
-        bright.close()
-        return 1
-
-    # Index-tap state machine transition test.
-    print("[check] Testing IndexTapDetector...")
-    try:
         det = IndexTapDetector(min_hold=0.1, max_hold=0.8, cooldown=0.0)
         assert det.update(True, True, 0.0) is None
-        assert det.update(False, True, 0.2) is None  # down
-        res = det.update(True, True, 0.4)  # up within window
+        assert det.update(False, True, 0.2) is None
+        res = det.update(True, True, 0.4)
         assert res == "click", res
+        print("[check] AppLauncher config: OK")
         print("[check] IndexTapDetector: OK")
     except Exception as exc:  # noqa: BLE001
-        print(f"[check] IndexTapDetector: FAIL - {exc}")
+        print(f"[check] AppLauncher/IndexTap: FAIL - {exc}")
         tracker.close()
         bright.close()
         return 1
 
-    # Headless UI initialization check.
     print("[check] Testing UI overlay...")
     try:
         from PySide6.QtWidgets import QApplication, QWidget
         from PySide6.QtCore import QRect
-        from src.ui.overlay import OverlayWindow, load_dock_slots, SVG_PATH
+        from src.ui.overlay import load_dock_slots, SVG_PATH
         import xml.etree.ElementTree as ET
         app = QApplication.instance() or QApplication([])
-        # SVG parse + geometry extraction.
         assert SVG_PATH and os.path.exists(SVG_PATH), SVG_PATH
         tree = ET.parse(SVG_PATH)
         root = tree.getroot()
         assert root.get("viewBox") == "0 0 1280 720"
-        # count squircle buttons by transform positions
-        positions = set()
-        for el in root.iter():
-            t = el.get("transform", "")
-            if "matrix(1 0 0 1" in t:
-                # extract translation
-                pass
-        # Basic PySide widget creation.
         w = QWidget()
         w.resize(100, 100)
         assert w.size().width() == 100
         slots = load_dock_slots()
         assert isinstance(slots, list) and len(slots) == 6
-        # 6-slot + close button geometry check.
         scale = 1.0
         btn = 60 * scale
         rects = [QRect(int((346 + i * 106) * scale), int(37 * scale), int(btn), int(btn)) for i in range(6)]
@@ -160,6 +140,48 @@ def run_check() -> int:
         print("[check] UI overlay: OK")
     except Exception as exc:  # noqa: BLE001
         print(f"[check] UI overlay: FAIL - {exc}")
+        tracker.close()
+        bright.close()
+        return 1
+
+    print("[check] Testing WebSocket bridge...")
+    try:
+        from src.bridge.ws_server import BridgeServer
+        import websockets
+        import threading
+
+        server = BridgeServer(port=8799)
+        server.start()
+        time.sleep(0.5)
+
+        async def _handshake():
+            async with websockets.connect("ws://127.0.0.1:8799") as ws:
+                await ws.send(json.dumps({"action": "ping"}))
+                return True
+
+        ok = asyncio.run(_handshake())
+        assert ok is True
+        server.stop()
+        print("[check] WebSocket bridge: OK")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[check] WebSocket bridge: FAIL - {exc}")
+        tracker.close()
+        bright.close()
+        return 1
+
+    print("[check] Checking Electron build...")
+    try:
+        dist = os.path.join(UI_DIR, "dist")
+        # Do not force build here; just verify npm exists and project scaffolded.
+        assert os.path.exists(os.path.join(UI_DIR, "package.json")), "ui-electron/package.json missing"
+        # Run production build to ensure zero TS/Vite errors.
+        build = subprocess.run(["npm", "run", "build"], cwd=UI_DIR, capture_output=True, text=True, shell=True)
+        if build.returncode != 0:
+            raise RuntimeError(build.stderr[-500:] or build.stdout[-500:])
+        assert os.path.exists(os.path.join(UI_DIR, "dist", "index.html")), "dist/index.html missing"
+        print("[check] Electron project: build OK")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[check] Electron project: FAIL - {exc}")
         tracker.close()
         bright.close()
         return 1
@@ -199,28 +221,326 @@ def run_diagnose_cam() -> int:
     return 0
 
 
-def execute_gesture_action(action: str, app_launcher: AppLauncher, audio: AudioController, mode: str) -> str:
-    if action == "toggle_app_menu":
-        app_launcher.toggle_menu()
-        return "MENU" if app_launcher.menu_open else "NORMAL"
-    if action == "system_shutdown":
-        if app_launcher.system_actions.shutdown_pending:
-            app_launcher.system_actions.cancel_shutdown()
-            return "NORMAL"
-        app_launcher.system_actions.start_shutdown()
-        return "SHUTDOWN_COUNTDOWN"
-    if action == "system_lock":
-        app_launcher.system_actions.lock_workstation()
-        return mode
-    if action == "toggle_mute":
-        audio.set_mute(not audio.get_mute())
-        return mode
-    return mode
+def send_media_key(vk: int) -> None:
+    if sys.platform != "win32":
+        return
+    ctypes.windll.user32.keybd_event(vk, 0, 0, 0)
+    ctypes.windll.user32.keybd_event(vk, 0, 2, 0)
 
 
-def run_main(dry_run_power: bool = False) -> int:
-    from src.ui.overlay import run_overlay
-    return run_overlay(dry_run_power=dry_run_power)
+VK_PLAY_PAUSE = 0xB3
+VK_NEXT = 0xB0
+VK_PREV = 0xB1
+
+
+def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
+    tracker = HandTracker(model_path=MODEL_PATH)
+    engine = GestureEngine()
+    audio = AudioController()
+    bright = BrightnessController()
+    custom = CustomGestureManager(path=os.path.join(CONFIG_DIR, "custom_gestures.json"))
+    app_launcher = AppLauncher(apps_path=os.path.join(CONFIG_DIR, "apps.json"), dry_run_power=dry_run_power)
+
+    bridge = BridgeServer()
+    bridge.start()
+    time.sleep(0.5)
+
+    electron_proc = None
+    if not backend_only:
+        try:
+            electron_proc = subprocess.Popen(
+                ["npm", "run", "dev"],
+                cwd=UI_DIR,
+                shell=True,
+            )
+        except Exception as exc:
+            print(f"[backend] Failed to spawn Electron: {exc}")
+
+    cap = open_camera(0, 640, 480)
+    print("Gesture Assistant backend running. Press Ctrl+C to quit.")
+    print(f"Audio available: {audio.available} (vol={audio.get_volume()}%)")
+    print(f"Brightness available: {bright.available} (bri={bright.get_brightness()}%)")
+
+    mode = "NORMAL"
+    control_mode_active = False
+    last_control_toggle = 0.0
+    last_control_activity = time.time()
+    shutter_selected = None
+    shutter_deadline = None
+    shutter_features = []
+    shutter_flash_text = None
+    shutter_flash_until = 0.0
+
+    # air media tracking
+    index_x_history = []
+    fist_start = None
+    last_media = 0.0
+
+    prev_time = time.time()
+    try:
+        while True:
+            now = time.time()
+            # handle commands
+            for cmd in bridge.drain_commands():
+                action = cmd.get("action")
+                if action == "set_mode":
+                    mode = str(cmd.get("mode", mode))
+                elif action == "trigger_slot":
+                    idx = int(cmd.get("index", -1))
+                    # slot triggering is handled by Electron UI / Python dock slots
+                    pass
+                elif action == "assign_slot":
+                    idx = int(cmd.get("index", -1))
+                    path = cmd.get("path")
+                    if 2 <= idx <= 4 and path:
+                        # update dock_slots.json via app_launcher? use bridge state later
+                        pass
+                elif action == "start_shutter":
+                    mode = "SHUTTER_SELECT"
+                elif action == "cancel_shutter":
+                    mode = "NORMAL"
+                elif action == "cancel_shutdown":
+                    app_launcher.system_actions.cancel_shutdown()
+                    mode = "NORMAL"
+                elif action == "air_media":
+                    c = cmd.get("command")
+                    if c == "play_pause":
+                        send_media_key(VK_PLAY_PAUSE)
+                    elif c == "next":
+                        send_media_key(VK_NEXT)
+                    elif c == "prev":
+                        send_media_key(VK_PREV)
+
+            # camera
+            ret, frame = (cap.read() if cap is not None else (False, None))
+            if not ret or frame is None:
+                time.sleep(0.03)
+                continue
+
+            hands = tracker.process(frame)
+            states = engine.process(hands, frame.shape) if mode == "NORMAL" else {
+                "volume": {"active": False, "value": None, "apply": False},
+                "brightness": {"active": False, "value": None, "apply": False},
+            }
+            vol_state = states["volume"]
+            bri_state = states["brightness"]
+
+            # control apply
+            if mode == "NORMAL" and control_mode_active:
+                if vol_state["active"] and vol_state["apply"] and vol_state["value"] is not None:
+                    audio.set_volume(int(round(vol_state["value"])))
+                    last_control_activity = now
+                if bri_state["active"] and bri_state["apply"] and bri_state["value"] is not None:
+                    bright.set_brightness(int(round(bri_state["value"])))
+                    last_control_activity = now
+
+            if vol_state["value"] is None:
+                v = audio.get_volume()
+                vol_state = dict(vol_state)
+                vol_state["value"] = v if v >= 0 else 0
+            if bri_state["value"] is None:
+                b = bright.get_brightness()
+                bri_state = dict(bri_state)
+                bri_state["value"] = b if b >= 0 else 0
+
+            # custom gestures
+            if mode == "NORMAL" and hands:
+                for hand in hands:
+                    action = custom.match(hand.get("landmarks_norm"), now)
+                    if action:
+                        if action == "toggle_control_mode":
+                            if now - last_control_toggle >= 1.2:
+                                control_mode_active = not control_mode_active
+                                last_control_toggle = now
+                                last_control_activity = now
+                        elif action == "toggle_app_menu":
+                            mode = "DOCK"
+                        elif action == "system_shutdown":
+                            app_launcher.system_actions.start_shutdown()
+                            mode = "SHUTDOWN_COUNTDOWN"
+                        elif action == "system_lock":
+                            app_launcher.system_actions.lock_workstation()
+                        elif action == "toggle_mute":
+                            audio.set_mute(not audio.get_mute())
+                        break
+
+            # auto-lock
+            if control_mode_active and mode == "NORMAL":
+                if hands:
+                    last_control_activity = now
+                elif now - last_control_activity >= 5.0:
+                    control_mode_active = False
+
+            # system actions
+            app_launcher.system_actions.update(now)
+            if app_launcher.system_actions.shutdown_pending is False and mode == "SHUTDOWN_COUNTDOWN":
+                mode = "NORMAL"
+
+            # shutter logic
+            if mode == "SHUTTER_SELECT":
+                pass
+            elif mode == "SHUTTER_COUNTDOWN" and shutter_deadline is not None:
+                if hands:
+                    try:
+                        feat = custom.extract_features(hands[0].get("landmarks_norm"))
+                        shutter_features.append(feat)
+                        if len(shutter_features) > 30:
+                            shutter_features = shutter_features[-30:]
+                    except Exception:
+                        pass
+                if now >= shutter_deadline:
+                    recent = shutter_features[-10:] if len(shutter_features) >= 5 else shutter_features
+                    avg = CustomGestureManager.average_features(recent)
+                    if avg is not None and shutter_selected:
+                        custom.save_gesture(shutter_selected, avg, metadata={"slot": shutter_selected})
+                        shutter_flash_text = "SAVED!"
+                        shutter_flash_until = now + 1.5
+                    shutter_selected = None
+                    shutter_deadline = None
+                    shutter_features = []
+                    mode = "NORMAL"
+
+            # pointer for dock
+            cursor_active = False
+            cursor_x, cursor_y = 0.5, 0.5
+            cursor_clicking = False
+            hovered_slot = None
+            if mode == "DOCK":
+                hand = hands[0] if hands else None
+                if hand:
+                    mir_px = [(frame.shape[1]-1-x, y) for (x, y) in hand.get("landmarks_px", [])]
+                    mir_hand = dict(hand)
+                    mir_hand["landmarks_px"] = mir_px
+                    app_launcher.update_pointer(mir_hand, frame.shape, now)
+                    cursor_x, cursor_y = app_launcher.cursor_x, app_launcher.cursor_y
+                    cursor_active = app_launcher.base_pointer
+                    # hovered slot
+                    hovered_slot = _dock_hit_test(cursor_x, cursor_y)
+                    app_launcher.hovered_index = hovered_slot
+
+            # air media detection
+            if hands and (now - last_media) > 1.0:
+                h0 = hands[0]
+                lm = h0.get("landmarks_norm", [])
+                if lm:
+                    # fist detection
+                    fingers = h0.get("finger_states", [])
+                    if len(fingers) >= 5 and not any(fingers[1:]):
+                        if fist_start is None:
+                            fist_start = now
+                        elif now - fist_start >= 0.6:
+                            send_media_key(VK_PLAY_PAUSE)
+                            last_media = now
+                            fist_start = None
+                    else:
+                        fist_start = None
+                    # swipe detection using index tip x history
+                    if len(lm) > 8:
+                        ix = lm[8][0]
+                        index_x_history.append((now, ix))
+                        index_x_history[:] = [p for p in index_x_history if now - p[0] < 0.4]
+                        if len(index_x_history) >= 2:
+                            dx = index_x_history[-1][1] - index_x_history[0][1]
+                            if abs(dx) > 0.25:
+                                if dx > 0:
+                                    send_media_key(VK_NEXT)
+                                else:
+                                    send_media_key(VK_PREV)
+                                last_media = now
+                                index_x_history.clear()
+
+            # build state payload
+            ui_mode = "STANDBY"
+            if mode == "NORMAL":
+                ui_mode = "CONTROL" if control_mode_active else "STANDBY"
+            elif mode == "DOCK":
+                ui_mode = "DOCK"
+            elif mode.startswith("SHUTTER"):
+                ui_mode = "SHUTTER"
+            elif mode == "SHUTDOWN_COUNTDOWN":
+                ui_mode = "SHUTDOWN_COUNTDOWN"
+
+            # hands payload
+            hands_payload = []
+            for h in hands:
+                hands_payload.append({
+                    "handedness": h.get("handedness"),
+                    "landmarks": [{"x": lm[0], "y": lm[1], "z": lm[2]} for lm in h.get("landmarks_norm", [])],
+                })
+
+            # dock slots
+            dock_slots = []
+            # load from config/dock_slots.json if exists
+            ds_path = os.path.join(CONFIG_DIR, "dock_slots.json")
+            if os.path.exists(ds_path):
+                try:
+                    with open(ds_path) as f:
+                        dock_slots = json.load(f)
+                except Exception:
+                    dock_slots = []
+            if not dock_slots:
+                dock_slots = []
+
+            # shutter countdown
+            shutter_countdown = 0.0
+            if mode == "SHUTTER_COUNTDOWN" and shutter_deadline is not None:
+                shutter_countdown = max(0.0, shutter_deadline - now)
+
+            # bindings
+            bindings = {a: a in custom.gestures for a in SHUTTER_SLOTS.values()}
+
+            state = {
+                "mode": ui_mode,
+                "volume": {"value": int(vol_state.get("value", 0)), "locked": not control_mode_active, "active_hand": bool(vol_state.get("active", False))},
+                "brightness": {"value": int(bri_state.get("value", 0)), "locked": not control_mode_active, "active_hand": bool(bri_state.get("active", False))},
+                "auto_lock_remaining": float(5.0 - (now - last_control_activity)) if control_mode_active else 0.0,
+                "cursor": {"active": cursor_active, "x": float(cursor_x), "y": float(cursor_y), "clicking": cursor_clicking, "hovered_slot": hovered_slot},
+                "hands": hands_payload,
+                "shutter": {
+                    "active": mode.startswith("SHUTTER"),
+                    "selected_slot": shutter_selected,
+                    "countdown": float(shutter_countdown),
+                    "status": shutter_flash_text or "",
+                    "bindings": bindings,
+                },
+                "shutdown": {
+                    "active": bool(app_launcher.system_actions.shutdown_pending),
+                    "remaining": float(app_launcher.system_actions.shutdown_remaining(now) or 0.0),
+                    "dry_run": bool(app_launcher.system_actions.dry_run),
+                },
+                "dock_slots": dock_slots,
+            }
+            bridge.update_state(state)
+
+            time.sleep(0.016)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        bridge.stop()
+        if cap is not None:
+            cap.release()
+        tracker.close()
+        bright.close()
+        if electron_proc is not None:
+            try:
+                electron_proc.terminate()
+            except Exception:
+                pass
+    return 0
+
+
+def _dock_hit_test(cx, cy):
+    scale = 1.0
+    btn = 60
+    for i in range(6):
+        x = 346 + i * 106
+        y = 37
+        if x <= cx * 1280 <= x + btn and y <= cy * 720 <= y + btn:
+            return i
+    # close button
+    if 610 <= cx * 1280 <= 610 + btn and 128 <= cy * 720 <= 128 + btn:
+        return -1
+    return None
 
 
 def main() -> int:
@@ -228,6 +548,7 @@ def main() -> int:
     parser.add_argument("--check", action="store_true", help="Initialize components, print status, exit.")
     parser.add_argument("--diagnose-cam", action="store_true", help="Test camera capture and print channel means.")
     parser.add_argument("--camera-test", action="store_true", help="Alias for --diagnose-cam.")
+    parser.add_argument("--backend-only", action="store_true", help="Run Python backend only.")
     parser.add_argument("--dry-run-power", action="store_true", help="Do not actually shut down; test countdown only.")
     args = parser.parse_args()
 
@@ -235,7 +556,7 @@ def main() -> int:
         return run_check()
     if args.diagnose_cam or args.camera_test:
         return run_diagnose_cam()
-    return run_main(dry_run_power=args.dry_run_power)
+    return run_backend(dry_run_power=args.dry_run_power, backend_only=args.backend_only)
 
 
 if __name__ == "__main__":

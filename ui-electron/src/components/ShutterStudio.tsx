@@ -59,8 +59,6 @@ export default function ShutterStudio({ state, hands, send, handHoverId, t, lang
     <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center pt-[300px]">
       <div
         dir={t.dir}
-        data-interactive="true"
-        data-id="shutter-panel"
         className="glass-modal pointer-events-auto w-[760px] rounded-[28px] p-6"
       >
         {/* frosted grain */}

@@ -9,12 +9,17 @@ handy-cogman/
   src/
     vision/hand_tracker.py      # MediaPipe HandLandmarker wrapper (tasks API). Returns landmarks, handedness, finger states.
     gestures/gesture_engine.py   # Pinch -> 0..100 mapping, EMA smoothing, deadzone, active-state check.
+    gestures/custom_gestures.py  # Shutter recorder: scale-invariant features, persistence, matching.
     controllers/system_control.py # AudioController (pycaw), BrightnessController (screen-brightness-control).
-    ui/hud.py                  # OpenCV overlay (bars, FPS, indicators, skeletons).
-  main.py                      # Webcam loop, CLI (--check).
-  models/hand_landmarker.task   # MediaPipe model (downloaded).
-  .venv/                       # Python virtual environment (Windows).
+    controllers/app_launcher.py   # Index/pinch click detection, launch helpers, system actions.
+    controllers/dock_slots.py     # Dock slot config (6 slots) + non-blocking launching.
+    bridge/ws_server.py         # Async WebSocket bridge (ws://127.0.0.1:8765).
+  ui-electron/                  # Electron + React + Vite + Tailwind + Framer Motion overlay.
+  main.py                       # Backend loop, CLI (--check / --diagnose-cam / --backend-only).
+  models/hand_landmarker.task   # MediaPipe model (auto-downloaded if missing).
+  .venv/                        # Python virtual environment (Windows).
 ```
+Note: the legacy PySide6/OpenCV overlay (`src/ui/overlay.py`, `src/ui/hud.py`) was removed - the Electron overlay is the only UI.
 
 ## Virtual Environment
 - Python executable: `.venv\Scripts\python`

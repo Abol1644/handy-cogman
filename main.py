@@ -23,6 +23,7 @@ from src.vision.hand_tracker import HandTracker  # noqa: E402
 from src.gestures.gesture_engine import GestureEngine  # noqa: E402
 from src.gestures.custom_gestures import CustomGestureManager, SHUTTER_SLOTS  # noqa: E402
 from src.controllers.system_control import AudioController, BrightnessController  # noqa: E402
+from src.controllers import dock_slots as dock_slots_cfg  # noqa: E402
 from src.controllers.app_launcher import (  # noqa: E402
     AppLauncher,
     IndexTapDetector,
@@ -128,30 +129,66 @@ def run_check() -> int:
         bright.close()
         return 1
 
-    print("[check] Testing UI overlay...")
+    print("[check] Testing UI overlay (Electron)...")
     try:
-        from PySide6.QtWidgets import QApplication, QWidget
-        from PySide6.QtCore import QRect
-        from src.ui.overlay import load_dock_slots, SVG_PATH
         import xml.etree.ElementTree as ET
-        app = QApplication.instance() or QApplication([])
-        assert SVG_PATH and os.path.exists(SVG_PATH), SVG_PATH
-        tree = ET.parse(SVG_PATH)
-        root = tree.getroot()
-        assert root.get("viewBox") == "0 0 1280 720"
-        w = QWidget()
-        w.resize(100, 100)
-        assert w.size().width() == 100
-        slots = load_dock_slots()
-        assert isinstance(slots, list) and len(slots) == 6
-        scale = 1.0
-        btn = 60 * scale
-        rects = [QRect(int((346 + i * 106) * scale), int(37 * scale), int(btn), int(btn)) for i in range(6)]
-        close_rect = QRect(int(610 * scale), int(128 * scale), int(btn), int(btn))
-        assert len(rects) == 6 and close_rect.width() == 60
-        print("[check] UI overlay: OK")
+        from src.controllers.dock_slots import default_dock_slots, load_dock_slots
+
+        # 1) The Electron project + entrypoint must exist.
+        pkg_path = os.path.join(UI_DIR, "package.json")
+        assert os.path.exists(pkg_path), "ui-electron/package.json missing"
+        import json as _json
+        with open(pkg_path, "r", encoding="utf-8") as f:
+            pkg = _json.load(f)
+        main_entry = pkg.get("main", "")
+        assert main_entry == "electron/main.cjs", f"unexpected electron entry: {main_entry}"
+        assert os.path.exists(os.path.join(UI_DIR, "electron", "main.cjs"))
+        assert os.path.exists(os.path.join(UI_DIR, "electron", "preload.cjs"))
+        assert os.path.exists(os.path.join(UI_DIR, "dist", "index.html")), "dist/index.html missing"
+
+        # 2) The Figma reference SVG must still parse.
+        svg_path = None
+        for root_dir, _dirs, files in os.walk(os.path.join(ROOT, "ui")):
+            for fname in files:
+                if fname.lower() == "screen.svg":
+                    svg_path = os.path.join(root_dir, fname)
+                    break
+        assert svg_path and os.path.exists(svg_path), "ui/screen.svg missing"
+        tree = ET.parse(svg_path)
+        svg_root = tree.getroot()
+        assert svg_root.get("viewBox") == "0 0 1280 720", svg_root.get("viewBox")
+
+        # 3) Dock geometry: 6 slots + 1 close button.
+        slots = load_dock_slots() or default_dock_slots()
+        assert isinstance(slots, list) and len(slots) == 6, len(slots)
+        btn = 60
+        rects = [(int(346 + i * 106), int(37), btn, btn) for i in range(6)]
+        close_rect = (int(610), int(128), btn, btn)
+        assert len(rects) == 6 and close_rect[2] == 60
+        # Slot roles: telegram, ai, 3x custom, settings.
+        assert slots[0].get("type") == "telegram"
+        assert slots[1].get("type") == "url"
+        assert slots[5].get("type") == "settings"
+
+        # 4) Every React clickable must carry the hand-cursor hit-test hooks.
+        comp_dir = os.path.join(UI_DIR, "src", "components")
+        expected_hooks = {
+            "AppDock.tsx": ['data-id={`dock-${i}`}', 'data-id="dock-close"'],
+            "ShutterStudio.tsx": ['data-id="shutter-cancel"', 'data-id="shutter-lang"'],
+            "ShutdownModal.tsx": ['data-id="shutdown-cancel"'],
+            "DynamicIsland.tsx": ['data-id="lang-toggle"'],
+        }
+        for fname, hooks in expected_hooks.items():
+            fpath = os.path.join(comp_dir, fname)
+            assert os.path.exists(fpath), f"{fname} missing"
+            with open(fpath, "r", encoding="utf-8") as f:
+                src = f.read()
+            assert 'data-interactive="true"' in src, f"{fname}: missing data-interactive"
+            for hook in hooks:
+                assert hook in src, f"{fname}: missing {hook}"
+        print("[check] UI overlay (Electron): OK")
     except Exception as exc:  # noqa: BLE001
-        print(f"[check] UI overlay: FAIL - {exc}")
+        print(f"[check] UI overlay (Electron): FAIL - {exc}")
         tracker.close()
         bright.close()
         return 1
@@ -427,79 +464,94 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
     try:
         while True:
             now = time.time()
-            # handle commands
+            # Handle commands. Each command is isolated so a malformed or
+            # failing command can NEVER take down the camera/gesture loop.
             for cmd in bridge.drain_commands():
-                action = cmd.get("action")
-                if action == "set_mode":
-                    requested = str(cmd.get("mode", mode)).upper()
-                    # Map UI-facing mode names to internal state machine names.
-                    if requested in ("STANDBY", "NORMAL", "CONTROL"):
+                try:
+                    if not isinstance(cmd, dict):
+                        continue
+                    action = cmd.get("action")
+                    if action == "set_mode":
+                        requested = str(cmd.get("mode", mode)).upper()
+                        # Map UI-facing mode names to internal state machine names.
+                        if requested in ("STANDBY", "NORMAL"):
+                            mode = "NORMAL"
+                        elif requested == "CONTROL":
+                            mode = "NORMAL"
+                            if not control_mode_active and (now - last_control_toggle) >= 1.2:
+                                control_mode_active = True
+                                last_control_toggle = now
+                                last_control_activity = now
+                        elif requested == "DOCK":
+                            mode = "DOCK"
+                        elif requested == "SHUTTER":
+                            mode = "SHUTTER_SELECT"
+                        elif requested == "SHUTDOWN_COUNTDOWN":
+                            mode = "SHUTDOWN_COUNTDOWN"
+                        else:
+                            mode = requested
+                        _reset_click_lock()
+                    elif action == "trigger_slot":
+                        idx = int(cmd.get("index", -1))
+                        result = _launch_dock_slot(idx, CONFIG_DIR)
+                        if result == "settings":
+                            mode = "SHUTTER_SELECT"
+                        else:
+                            # Close the dock after an action so gestures resume cleanly.
+                            mode = "NORMAL"
+                        _reset_click_lock()
+                    elif action == "assign_slot":
+                        idx = int(cmd.get("index", -1))
+                        path = cmd.get("path")
+                        icon = cmd.get("icon")
+                        if 0 <= idx < 6 and path:
+                            _assign_dock_slot(idx, path, icon, CONFIG_DIR)
+                        _reset_click_lock()
+                    elif action == "start_shutter":
+                        # Accept both `slot` and `slot_name` for robustness.
+                        slot = _shutter_slot_from_cmd(cmd)
+                        if slot:
+                            # Start the 3s capture countdown for that binding slot.
+                            shutter_selected = slot
+                            shutter_deadline = now + 3.0
+                            shutter_features = []
+                            mode = "SHUTTER_COUNTDOWN"
+                        else:
+                            mode = "SHUTTER_SELECT"
+                        _reset_click_lock()
+                    elif action == "cancel_shutter":
                         mode = "NORMAL"
-                    elif requested == "DOCK":
-                        mode = "DOCK"
-                    elif requested == "SHUTTER":
-                        mode = "SHUTTER_SELECT"
-                    elif requested == "SHUTDOWN_COUNTDOWN":
-                        mode = "SHUTDOWN_COUNTDOWN"
-                    else:
-                        mode = requested
-                    _reset_click_lock()
-                elif action == "trigger_slot":
-                    idx = int(cmd.get("index", -1))
-                    result = _launch_dock_slot(idx, CONFIG_DIR)
-                    if result == "settings":
-                        mode = "SHUTTER_SELECT"
-                    else:
-                        # Close the dock after an action so gestures resume cleanly.
-                        mode = "NORMAL"
-                    _reset_click_lock()
-                elif action == "assign_slot":
-                    idx = int(cmd.get("index", -1))
-                    path = cmd.get("path")
-                    icon = cmd.get("icon")
-                    if 0 <= idx < 6 and path:
-                        _assign_dock_slot(idx, path, icon, CONFIG_DIR)
-                    _reset_click_lock()
-                elif action == "start_shutter":
-                    # Accept both `slot` and `slot_name` for robustness.
-                    slot = _shutter_slot_from_cmd(cmd)
-                    if slot:
-                        # Start the 3s capture countdown for that binding slot.
-                        shutter_selected = str(slot)
-                        shutter_deadline = now + 3.0
+                        shutter_selected = None
+                        shutter_deadline = None
                         shutter_features = []
-                        mode = "SHUTTER_COUNTDOWN"
-                    else:
-                        mode = "SHUTTER_SELECT"
-                    _reset_click_lock()
-                elif action == "cancel_shutter":
-                    mode = "NORMAL"
-                    _reset_click_lock()
-                elif action == "cancel_shutdown":
-                    app_launcher.system_actions.cancel_shutdown()
-                    mode = "NORMAL"
-                    _reset_click_lock()
-                elif action == "toggle_control":
-                    if now - last_control_toggle >= 1.2:
-                        control_mode_active = not control_mode_active
-                        last_control_toggle = now
-                        last_control_activity = now
-                    _reset_click_lock()
-                elif action == "set_language":
-                    lang = str(cmd.get("lang", "en")).lower()
-                    if lang in ("en", "fa"):
-                        settings["language"] = lang
-                        _save_settings(CONFIG_DIR, settings)
-                        language = lang
-                    _reset_click_lock()
-                elif action == "air_media":
-                    c = cmd.get("command")
-                    if c == "play_pause":
-                        send_media_key(VK_PLAY_PAUSE)
-                    elif c == "next":
-                        send_media_key(VK_NEXT)
-                    elif c == "prev":
-                        send_media_key(VK_PREV)
+                        _reset_click_lock()
+                    elif action == "cancel_shutdown":
+                        app_launcher.system_actions.cancel_shutdown()
+                        mode = "NORMAL"
+                        _reset_click_lock()
+                    elif action == "toggle_control":
+                        if now - last_control_toggle >= 1.2:
+                            control_mode_active = not control_mode_active
+                            last_control_toggle = now
+                            last_control_activity = now
+                        _reset_click_lock()
+                    elif action == "set_language":
+                        lang = str(cmd.get("lang", "en")).lower()
+                        if lang in ("en", "fa"):
+                            settings["language"] = lang
+                            _save_settings(CONFIG_DIR, settings)
+                            language = lang
+                        _reset_click_lock()
+                    elif action == "air_media":
+                        c = cmd.get("command")
+                        if c == "play_pause":
+                            send_media_key(VK_PLAY_PAUSE)
+                        elif c == "next":
+                            send_media_key(VK_NEXT)
+                        elif c == "prev":
+                            send_media_key(VK_PREV)
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[backend] command error (ignored): {exc}")
 
             # camera
             ret, frame = (cap.read() if cap is not None else (False, None))
@@ -584,7 +636,7 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                     if avg is not None and shutter_selected:
                         custom.save_gesture(shutter_selected, avg, metadata={"slot": shutter_selected})
                         shutter_flash_text = "SAVED!"
-                        shutter_flash_until = now + 1.5
+                        shutter_flash_until = now + 3.0
                     shutter_selected = None
                     shutter_deadline = None
                     shutter_features = []
@@ -597,7 +649,7 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
             pinch_progress = 0.0
             pinch_pressed = False
             hovered_slot = None
-            if mode in ("DOCK", "SHUTTER_SELECT", "SHUTTER_COUNTDOWN"):
+            if mode in ("DOCK", "SHUTTER_SELECT", "SHUTTER_COUNTDOWN", "SHUTDOWN_COUNTDOWN"):
                 # Support either/both hands: pick the first hand in pointer posture.
                 hand = None
                 for h in hands:
@@ -704,18 +756,13 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                     "landmarks": [{"x": lm[0], "y": lm[1], "z": lm[2]} for lm in h.get("landmarks_norm", [])],
                 })
 
-            # dock slots
-            dock_slots = []
-            # load from config/dock_slots.json if exists
-            ds_path = os.path.join(CONFIG_DIR, "dock_slots.json")
-            if os.path.exists(ds_path):
-                try:
-                    with open(ds_path) as f:
-                        dock_slots = json.load(f)
-                except Exception:
-                    dock_slots = []
-            if not dock_slots:
-                dock_slots = []
+            # dock slots (fall back to the built-in defaults when the config
+            # file is missing or malformed, so the dock is never empty).
+            dock_slot_list = _load_dock_slots(CONFIG_DIR) or dock_slots_cfg.default_dock_slots()
+
+            # Clear the transient "SAVED!" status once its window expires.
+            if shutter_flash_text and now >= shutter_flash_until:
+                shutter_flash_text = None
 
             # shutter countdown
             shutter_countdown = 0.0
@@ -756,7 +803,7 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                     "remaining": float(app_launcher.system_actions.shutdown_remaining(now) or 0.0),
                     "dry_run": bool(app_launcher.system_actions.dry_run),
                 },
-                "dock_slots": dock_slots,
+                "dock_slots": dock_slot_list,
                 "settings": {"language": language},
             }
             bridge.update_state(state)
@@ -779,79 +826,27 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
 
 
 def _load_dock_slots(config_dir):
-    path = os.path.join(config_dir, "dock_slots.json")
-    if os.path.exists(path):
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, list) and len(data) == 6:
-                return data
-        except Exception:
-            pass
-    return None
+    return dock_slots_cfg.load_dock_slots(os.path.join(config_dir, "dock_slots.json"))
 
 
 def _save_dock_slots(config_dir, slots):
-    path = os.path.join(config_dir, "dock_slots.json")
-    os.makedirs(config_dir, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(slots, f, indent=2)
+    dock_slots_cfg.save_dock_slots(slots, os.path.join(config_dir, "dock_slots.json"))
 
 
 def _assign_dock_slot(index, path, icon, config_dir):
     slots = _load_dock_slots(config_dir)
     if slots is None:
-        from src.ui.overlay import _default_dock_slots
-        slots = _default_dock_slots()
-    if index < 0 or index >= len(slots):
-        return
-    slot = slots[index]
-    slot["path"] = path
-    slot["name"] = os.path.splitext(os.path.basename(path))[0]
-    if icon:
-        slot["iconDataUrl"] = icon
-    if slot.get("type") in (None, "app"):
-        slot["type"] = "app"
+        slots = dock_slots_cfg.default_dock_slots()
+    dock_slots_cfg.assign_dock_slot(slots, index, path, icon)
     _save_dock_slots(config_dir, slots)
 
 
 def _launch_dock_slot(index, config_dir):
     """Launch a dock slot WITHOUT blocking the camera/gesture loop."""
-    from src.controllers.app_launcher import launch_detached_async
-
-    slots = _load_dock_slots(config_dir)
-    if not slots or index < 0 or index >= len(slots):
+    slots = _load_dock_slots(config_dir) or dock_slots_cfg.default_dock_slots()
+    if index < 0 or index >= len(slots):
         return "none"
-    slot = slots[index]
-    stype = slot.get("type")
-    path = slot.get("path")
-    try:
-        if stype == "telegram":
-            if not path:
-                import os as _os
-                candidates = [
-                    _os.path.expandvars(r"%APPDATA%\Telegram Desktop\Telegram.exe"),
-                    r"C:\Program Files\Telegram Desktop\Telegram.exe",
-                ]
-                for c in candidates:
-                    if _os.path.exists(c):
-                        path = c
-                        break
-            if path:
-                launch_detached_async(path)
-                return "launched"
-            return "none"
-        if stype == "url":
-            launch_detached_async(path or "https://gemini.google.com", is_url=True)
-            return "launched"
-        if stype == "settings":
-            return "settings"
-        if path:
-            launch_detached_async(path)
-            return "launched"
-    except Exception:
-        pass
-    return "none"
+    return dock_slots_cfg.launch_dock_slot(slots[index])
 
 
 def _shutter_slot_from_cmd(cmd):
@@ -859,13 +854,20 @@ def _shutter_slot_from_cmd(cmd):
 
     The React Shutter Studio sends `slot`; older builds used `slot_name`.
     Both are accepted so the UI and backend never disagree again.
+    Legacy numeric keys ("1".."5") are translated to binding names and only
+    known bindings are accepted, so a rogue client cannot pollute
+    `config/custom_gestures.json` with junk entries.
     """
     if not isinstance(cmd, dict):
         return None
     slot = cmd.get("slot") or cmd.get("slot_name")
     if not slot:
         return None
-    return str(slot)
+    slot = str(slot)
+    slot = SHUTTER_SLOTS.get(slot, slot)
+    if slot not in SHUTTER_SLOTS.values():
+        return None
+    return slot
 
 
 def _load_settings(config_dir):

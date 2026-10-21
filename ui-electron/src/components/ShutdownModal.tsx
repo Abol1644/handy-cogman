@@ -5,12 +5,10 @@ export default function ShutdownModal({ state, send, handHoverId, t }: any) {
   const dryRun = state?.shutdown?.dry_run
   const pct = Math.max(0, Math.min(1, remaining / 5))
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
+    <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
       <div
         dir={t.dir}
-        data-interactive="true"
-        data-id="shutdown-panel"
-        className="glass-modal w-[420px] rounded-3xl p-8 flex flex-col items-center gap-4"
+        className="glass-modal pointer-events-auto w-[420px] rounded-3xl p-8 flex flex-col items-center gap-4"
       >
         <div className="glass-noise pointer-events-none absolute inset-0 z-0 rounded-3xl opacity-[0.14]" />
         <div className="relative z-10 text-white text-2xl font-semibold">{t.shutdown.title}</div>

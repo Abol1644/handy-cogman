@@ -1,5 +1,7 @@
-import React from 'react'
+import React, { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
+
+const SAVED_TOAST_MS = 2600
 
 export default function DynamicIsland({ state, connected, t, lang, onToggleLang, handHoverId }: any) {
   const mode = state?.mode || 'STANDBY'
@@ -8,6 +10,24 @@ export default function DynamicIsland({ state, connected, t, lang, onToggleLang,
   const autoLock = state?.auto_lock_remaining ?? 0
   const isControl = mode === 'CONTROL'
   const hands = state?.hands?.length || 0
+
+  // "GESTURE BOUND" confirmation. The Shutter Studio panel unmounts as soon as
+  // the capture succeeds, so this toast lives here (always mounted) to survive
+  // that unmount.
+  const shutterStatus: string = state?.shutter?.status || ''
+  const [toastVisible, setToastVisible] = useState(false)
+
+  useEffect(() => {
+    if (!shutterStatus) {
+      setToastVisible(false)
+      return
+    }
+    setToastVisible(true)
+    const timer = setTimeout(() => setToastVisible(false), SAVED_TOAST_MS)
+    return () => clearTimeout(timer)
+  }, [shutterStatus])
+
+  const toastText = shutterStatus === 'SAVED!' ? t.shutter.saved : shutterStatus
 
   const badgeText =
     mode === 'CONTROL' ? t.status.control
@@ -87,6 +107,21 @@ export default function DynamicIsland({ state, connected, t, lang, onToggleLang,
               style={{ width: `${Math.max(0, Math.min(1, autoLock / 5)) * 100}%` }}
             />
           </div>
+        </motion.div>
+      )}
+
+      {/* Transient gesture-bound confirmation (survives Shutter Studio unmount) */}
+      {shutterStatus && toastVisible && (
+        <motion.div
+          dir={t.dir}
+          initial={{ opacity: 0, y: -10, scale: 0.94 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: -8, scale: 0.96 }}
+          transition={{ type: 'spring', stiffness: 320, damping: 26 }}
+          className="glass-chip pointer-events-none fixed left-1/2 top-[78px] z-[60] -translate-x-1/2 flex items-center gap-2 rounded-full px-4 py-1.5 text-xs font-semibold text-emerald-200 shadow-[0_0_30px_rgba(52,211,153,0.45)]"
+        >
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-300" />
+          {toastText}
         </motion.div>
       )}
     </div>

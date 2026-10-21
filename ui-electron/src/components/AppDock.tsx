@@ -104,7 +104,7 @@ export default function AppDock({ state, send, handHoverId, t }: any) {
                 <motion.div
                   layoutId="dock-label"
                   dir={t.dir}
-                  className="absolute -bottom-9 whitespace-nowrap rounded-full border border-white/20 bg-black/70 px-3 py-1 text-xs text-white backdrop-blur-xl"
+                  className="pointer-events-none absolute -bottom-9 whitespace-nowrap rounded-full border border-white/20 bg-black/70 px-3 py-1 text-xs text-white backdrop-blur-xl"
                 >
                   {labels[i]}
                 </motion.div>

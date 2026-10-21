@@ -51,6 +51,11 @@ export default function App() {
 
   const t = getDict(lang)
 
+  // Derived from the backend snapshot; declared early so effects can depend on them.
+  const cursor = state?.cursor || { active: false, x: 0.5, y: 0.5, clicking: false }
+  const mode = state?.mode || 'STANDBY'
+  const hands = state?.hands || []
+
   useEffect(() => {
     let ws: WebSocket | null = null
     let timer: any
@@ -102,7 +107,7 @@ export default function App() {
     }
   }, [send])
 
-  // In-window keyboard shortcuts (m / v / s). Global shortcuts (Alt+M/V/S)
+  // In-window keyboard shortcuts (m / v / s / ESC). Global shortcuts (Alt+M/V/S)
   // cover the case where the overlay does not hold keyboard focus.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -110,10 +115,17 @@ export default function App() {
       if (k === 'm') { send({ action: 'set_mode', mode: 'DOCK' }); e.preventDefault() }
       else if (k === 'v') { send({ action: 'toggle_control' }); e.preventDefault() }
       else if (k === 's') { send({ action: 'start_shutter' }); e.preventDefault() }
+      else if (e.key === 'Escape') {
+        // ESC is contextual: it must never quit the app, only cancel the
+        // top-most overlay surface (shutdown countdown first - safety critical).
+        if (mode === 'SHUTDOWN_COUNTDOWN') { send({ action: 'cancel_shutdown' }); e.preventDefault() }
+        else if (mode === 'SHUTTER') { send({ action: 'cancel_shutter' }); e.preventDefault() }
+        else if (mode === 'DOCK') { send({ action: 'set_mode', mode: 'STANDBY' }); e.preventDefault() }
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [send])
+  }, [send, mode])
 
   // Language: server value wins, persisted in localStorage + config/settings.json
   useEffect(() => {
@@ -141,10 +153,6 @@ export default function App() {
     try { localStorage.setItem('ga-lang', next) } catch (e) {}
     send({ action: 'set_language', lang: next })
   }, [lang, send])
-
-  const cursor = state?.cursor || { active: false, x: 0.5, y: 0.5, clicking: false }
-  const mode = state?.mode || 'STANDBY'
-  const hands = state?.hands || []
 
   const fireClick = useCallback((el: HTMLElement | null) => {
     if (!el) return
@@ -209,8 +217,14 @@ export default function App() {
     fireClick(el)
   }, [cursor.clicking, fireClick])
 
+  // Mouse capture policy: the overlay is click-through ONLY while idle
+  // (STANDBY) and no hand cursor is present. Every panel/modal mode - most
+  // importantly SHUTDOWN_COUNTDOWN - must capture the mouse so its Cancel
+  // button stays physically clickable. CONTROL mode is only a HUD pill, so the
+  // desktop must remain clickable while it is active.
+  const PANEL_MODES = ['DOCK', 'SHUTTER', 'SHUTDOWN_COUNTDOWN']
   useEffect(() => {
-    const interactive = Boolean(cursor.active || mode === 'DOCK' || mode === 'SHUTTER')
+    const interactive = Boolean(cursor.active || PANEL_MODES.includes(mode))
     ;(window as any).electronAPI?.setIgnoreMouseEvents(!interactive, { forward: true })
   }, [cursor.active, mode])
 

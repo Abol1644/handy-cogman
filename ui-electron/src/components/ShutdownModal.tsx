@@ -5,14 +5,17 @@ export default function ShutdownModal({ state, send, handHoverId, t }: any) {
   const dryRun = state?.shutdown?.dry_run
   const pct = Math.max(0, Math.min(1, remaining / 5))
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-md">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
       <div
         dir={t.dir}
-        className="w-[420px] rounded-3xl border border-white/10 bg-zinc-900/90 p-8 flex flex-col items-center gap-4 shadow-2xl"
+        data-interactive="true"
+        data-id="shutdown-panel"
+        className="glass-modal w-[420px] rounded-3xl p-8 flex flex-col items-center gap-4"
       >
-        <div className="text-white text-2xl font-semibold">{t.shutdown.title}</div>
-        {dryRun && <div className="text-amber-400 text-sm">{t.shutdown.dryRun}</div>}
-        <svg width="160" height="160" viewBox="0 0 160 160">
+        <div className="glass-noise pointer-events-none absolute inset-0 z-0 rounded-3xl opacity-[0.14]" />
+        <div className="relative z-10 text-white text-2xl font-semibold">{t.shutdown.title}</div>
+        {dryRun && <div className="relative z-10 text-amber-400 text-sm">{t.shutdown.dryRun}</div>}
+        <svg className="relative z-10" width="160" height="160" viewBox="0 0 160 160">
           <circle cx="80" cy="80" r="70" stroke="rgba(255,255,255,0.15)" strokeWidth="8" fill="none" />
           <circle
             cx="80" cy="80" r="70"
@@ -32,7 +35,7 @@ export default function ShutdownModal({ state, send, handHoverId, t }: any) {
           data-interactive="true"
           data-id="shutdown-cancel"
           data-hand-hover={handHoverId === 'shutdown-cancel'}
-          className="px-6 py-3 rounded-xl bg-white/15 text-white hover:bg-white/25 data-[hand-hover=true]:ring-4 data-[hand-hover=true]:ring-cyan-300/70"
+          className="glass-card pointer-events-auto relative z-10 px-6 py-3 rounded-xl text-white"
           onClick={() => send({ action: 'cancel_shutdown' })}
         >
           {t.shutdown.cancel}

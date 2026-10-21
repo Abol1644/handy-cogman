@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import math
 import os
 import subprocess
 import sys
@@ -63,6 +64,77 @@ DEFAULT_APPS = [
     {"id": "browser", "name": "Browser", "type": "url", "path": "https://google.com"},
     {"id": "close_menu", "name": "Close Menu", "type": "action", "action": "close_menu"},
 ]
+
+
+def pinch_midpoint(landmarks_norm):
+    """Midpoint between the Thumb Tip (4) and the Index Tip (8).
+
+    The midpoint stays rock-steady while the user pinches, which makes it an
+    ideal virtual-cursor anchor.
+    """
+    if not landmarks_norm or len(landmarks_norm) < 9:
+        return None
+    lm = landmarks_norm
+    return ((lm[4][0] + lm[8][0]) * 0.5, (lm[4][1] + lm[8][1]) * 0.5)
+
+
+def pinch_ratio_from_pixels(landmarks_px):
+    """Normalized pinch ratio: |thumb tip - index tip| / palm size.
+
+    `palm size` is the wrist (0) -> middle MCP (9) distance, so the value is
+    independent of how far the hand is from the camera.
+    """
+    if not landmarks_px or len(landmarks_px) < 10:
+        return 1.0
+    px = landmarks_px
+    palm = math.hypot(px[9][0] - px[0][0], px[9][1] - px[0][1])
+    dist = math.hypot(px[4][0] - px[8][0], px[4][1] - px[8][1])
+    return dist / max(1.0, palm)
+
+
+class PinchClickDetector:
+    """Thumb-tip <-> index-tip pinch (touch) click detector with hysteresis.
+
+    * `close_threshold` - pinch ratio below which the tips count as touching.
+    * `open_threshold`  - pinch ratio above which the gesture re-arms, so a
+                          held pinch never fires twice.
+    """
+
+    def __init__(self, close_threshold: float = 0.28, open_threshold: float = 0.40,
+                 cooldown: float = 0.35) -> None:
+        self.close_threshold = float(close_threshold)
+        self.open_threshold = float(open_threshold)
+        self.cooldown = float(cooldown)
+        self.pressed = False
+        self.last_click = 0.0
+
+    @staticmethod
+    def progress(pinch_ratio: float, close_threshold: float = 0.28,
+                 open_ratio: float = 0.60) -> float:
+        """0.0 when wide open -> 1.0 when the tips are touching."""
+        span = max(1e-6, open_ratio - close_threshold)
+        p = (open_ratio - float(pinch_ratio)) / span
+        return max(0.0, min(1.0, p))
+
+    def update(self, pinch_ratio: float, pointer_active: bool, now: float) -> Optional[str]:
+        if not pointer_active:
+            self.pressed = False
+            return None
+        if not self.pressed:
+            # Rising edge: the tips just touched.
+            if pinch_ratio < self.close_threshold:
+                self.pressed = True
+                if (now - self.last_click) >= self.cooldown:
+                    self.last_click = now
+                    return "click"
+        else:
+            # Must fully release before another click can fire.
+            if pinch_ratio > self.open_threshold:
+                self.pressed = False
+        return None
+
+    def reset(self) -> None:
+        self.pressed = False
 
 
 class IndexTapDetector:

@@ -23,12 +23,23 @@ from src.vision.hand_tracker import HandTracker  # noqa: E402
 from src.gestures.gesture_engine import GestureEngine  # noqa: E402
 from src.gestures.custom_gestures import CustomGestureManager, SHUTTER_SLOTS  # noqa: E402
 from src.controllers.system_control import AudioController, BrightnessController  # noqa: E402
-from src.controllers.app_launcher import AppLauncher, IndexTapDetector  # noqa: E402
+from src.controllers.app_launcher import (  # noqa: E402
+    AppLauncher,
+    IndexTapDetector,
+    PinchClickDetector,
+    pinch_midpoint,
+    pinch_ratio_from_pixels,
+)
 from src.bridge.ws_server import BridgeServer  # noqa: E402
 
 MODEL_PATH = os.path.join(ROOT, "models", "hand_landmarker.task")
 CONFIG_DIR = os.path.join(ROOT, "config")
 UI_DIR = os.path.join(ROOT, "ui-electron")
+
+# Pinch interaction constants (normalised pinch ratio = |thumb tip - index tip| / palm size)
+PINCH_CLOSE_RATIO = 0.28     # tips touching -> click
+PINCH_OPEN_RATIO = 0.40      # must re-open past this before another click
+PINCH_PREPINCH_RATIO = 0.36  # cursor freezes here (pre-pinch) -> zero click drift
 
 
 def open_camera(camera_index: int = 0, width: int = 640, height: int = 480):
@@ -166,6 +177,63 @@ def run_check() -> int:
         print("[check] WebSocket bridge: OK")
     except Exception as exc:  # noqa: BLE001
         print(f"[check] WebSocket bridge: FAIL - {exc}")
+        tracker.close()
+        bright.close()
+        return 1
+
+    print("[check] Testing pinch-click detector & shutter routing...")
+    try:
+        from src.controllers.app_launcher import PinchClickDetector
+        det = PinchClickDetector(close_threshold=0.28, open_threshold=0.40, cooldown=0.0)
+        # Wide open: no click.
+        assert det.update(0.90, True, 0.0) is None
+        # Pinch closed -> single rising-edge click.
+        assert det.update(0.20, True, 0.1) == "click"
+        # Still held: must NOT fire again.
+        assert det.update(0.18, True, 0.2) is None
+        assert det.update(0.15, True, 0.3) is None
+        # Still not re-armed (0.35 < 0.40 open threshold).
+        assert det.update(0.35, True, 0.4) is None
+        # Fully open -> re-arm, then close again -> new click.
+        assert det.update(0.55, True, 0.5) is None
+        assert det.update(0.20, True, 0.6) == "click"
+        # Progress: 0 when wide open -> 1 when touching.
+        assert PinchClickDetector.progress(0.60) == 0.0
+        assert PinchClickDetector.progress(0.28) == 1.0
+        mid = PinchClickDetector.progress(0.44)
+        assert 0.0 < mid < 1.0, mid
+        # Pointer lost resets the latch.
+        det2 = PinchClickDetector(cooldown=0.0)
+        assert det2.update(0.20, True, 0.0) == "click"
+        det2.update(0.20, False, 0.1)
+        assert det2.pressed is False
+        # Midpoint cursor: thumb(4) + index(8) average.
+        from src.controllers.app_launcher import pinch_midpoint, pinch_ratio_from_pixels
+        lm = [[0.0, 0.0, 0.0]] * 21
+        lm[4] = [0.40, 0.30, 0.0]   # thumb tip
+        lm[8] = [0.60, 0.50, 0.0]   # index tip
+        mx, my = pinch_midpoint(lm)
+        assert abs(mx - 0.50) < 1e-9 and abs(my - 0.40) < 1e-9, (mx, my)
+        # Moving the thumb towards the index keeps the midpoint exactly halfway.
+        lm[4] = [0.55, 0.35, 0.0]
+        mx2, my2 = pinch_midpoint(lm)
+        assert abs(mx2 - 0.575) < 1e-9 and abs(my2 - 0.425) < 1e-9, (mx2, my2)
+        # Pinch ratio from pixels: touching tips -> small ratio.
+        px = [[0, 0]] * 21
+        px[0] = [0, 0]
+        px[9] = [0, 100]      # palm size = 100
+        px[4] = [50, 50]
+        px[8] = [52, 52]      # tips ~2.8px apart -> ratio ~0.028
+        assert pinch_ratio_from_pixels(px) < 0.05, pinch_ratio_from_pixels(px)
+        px[8] = [300, 300]    # far apart -> large ratio
+        assert pinch_ratio_from_pixels(px) > 1.0, pinch_ratio_from_pixels(px)
+        # Shutter command routing: both key names resolve to the same slot.
+        assert _shutter_slot_from_cmd({"action": "start_shutter", "slot": "toggle_mute"}) == "toggle_mute"
+        assert _shutter_slot_from_cmd({"action": "start_shutter", "slot_name": "system_lock"}) == "system_lock"
+        assert _shutter_slot_from_cmd({"action": "start_shutter"}) is None
+        print("[check] Pinch detector & shutter routing: OK")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[check] Pinch detector & shutter routing: FAIL - {exc}")
         tracker.close()
         bright.close()
         return 1
@@ -324,8 +392,9 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
     shutter_flash_text = None
     shutter_flash_until = 0.0
 
-    # dock virtual cursor state
+    # dock virtual cursor state (thumb-tip <-> index-tip midpoint + pinch click)
     dock_tap = IndexTapDetector(min_hold=0.12, max_hold=1.0, cooldown=0.4)
+    pinch_det = PinchClickDetector(close_threshold=0.28, open_threshold=0.40, cooldown=0.35)
     dock_cx, dock_cy = 0.5, 0.5
     dock_anchor = None
     click_until = 0.0
@@ -342,6 +411,10 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
         dock_anchor = None
         try:
             dock_tap._reset()
+        except Exception:
+            pass
+        try:
+            pinch_det.reset()
         except Exception:
             pass
 
@@ -388,7 +461,16 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                         _assign_dock_slot(idx, path, icon, CONFIG_DIR)
                     _reset_click_lock()
                 elif action == "start_shutter":
-                    mode = "SHUTTER_SELECT"
+                    # Accept both `slot` and `slot_name` for robustness.
+                    slot = _shutter_slot_from_cmd(cmd)
+                    if slot:
+                        # Start the 3s capture countdown for that binding slot.
+                        shutter_selected = str(slot)
+                        shutter_deadline = now + 3.0
+                        shutter_features = []
+                        mode = "SHUTTER_COUNTDOWN"
+                    else:
+                        mode = "SHUTTER_SELECT"
                     _reset_click_lock()
                 elif action == "cancel_shutter":
                     mode = "NORMAL"
@@ -508,12 +590,14 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                     shutter_features = []
                     mode = "NORMAL"
 
-            # pointer for dock
+            # Virtual cursor: midpoint of Thumb Tip (4) and Index Tip (8).
             cursor_active = False
             cursor_x, cursor_y = 0.5, 0.5
             cursor_clicking = False
+            pinch_progress = 0.0
+            pinch_pressed = False
             hovered_slot = None
-            if mode == "DOCK":
+            if mode in ("DOCK", "SHUTTER_SELECT", "SHUTTER_COUNTDOWN"):
                 # Support either/both hands: pick the first hand in pointer posture.
                 hand = None
                 for h in hands:
@@ -524,54 +608,51 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                 if hand is None and hands:
                     hand = hands[0]
                 base_pointer = False
-                index_ext = False
-                index_ratio = None
-                thumb_touch = False
+                pinch_ratio = 1.0
                 if hand:
                     fs = hand.get("finger_states") or [False] * 5
                     base_pointer = not (fs[2] or fs[3] or fs[4])
-                    index_ext = bool(fs[1])
+                    lm = hand.get("landmarks_norm") or []
                     mir_px = [(frame.shape[1] - 1 - x, y) for (x, y) in hand.get("landmarks_px", [])]
-                    if len(mir_px) > 8:
-                        ix, iy = mir_px[6]
+                    if len(lm) > 8 and len(mir_px) > 8:
+                        # --- Pinch ratio: |thumb tip - index tip| / palm size ---
+                        pinch_ratio = pinch_ratio_from_pixels(mir_px)
+                        pinch_progress = PinchClickDetector.progress(pinch_ratio)
+
+                        # --- Cursor = midpoint of thumb tip (4) and index tip (8) ---
+                        # The midpoint stays rock-steady while pinching.
+                        mid = pinch_midpoint(lm)
+                        if mid is None:
+                            mid = (0.5, 0.5)
+                        # Mirror X to match the mirrored display.
+                        raw_x = 1.0 - mid[0]
+                        raw_y = mid[1]
                         m = 0.12
-                        nx = ix / max(1.0, float(frame.shape[1]))
-                        ny = iy / max(1.0, float(frame.shape[0]))
-                        rx = max(0.0, min(1.0, (nx - m) / (1 - 2 * m)))
-                        ry = max(0.0, min(1.0, (ny - m) / (1 - 2 * m)))
+                        rx = max(0.0, min(1.0, (raw_x - m) / (1 - 2 * m)))
+                        ry = max(0.0, min(1.0, (raw_y - m) / (1 - 2 * m)))
                         if base_pointer:
-                            if index_ext:
-                                if dock_anchor is not None:
-                                    dock_cx, dock_cy = dock_anchor
-                                else:
-                                    dock_cx = 0.35 * rx + 0.65 * dock_cx
-                                    dock_cy = 0.35 * ry + 0.65 * dock_cy
-                            else:
+                            # Freeze the cursor once a pre-pinch starts so the
+                            # final pinch motion causes ZERO cursor drift.
+                            if pinch_ratio < PINCH_PREPINCH_RATIO:
                                 if dock_anchor is None:
                                     dock_anchor = (dock_cx, dock_cy)
-                        # extension ratio: tip(8) to mcp(5) distance
-                        try:
-                            tip = mir_px[8]
-                            mcp = mir_px[5]
-                            palm = math.hypot(mir_px[9][0] - mir_px[0][0], mir_px[9][1] - mir_px[0][1])
-                            index_ratio = math.hypot(tip[0] - mcp[0], tip[1] - mcp[1]) / max(1.0, palm)
-                            # thumb touches index PIP(6)
-                            thumb_touch = math.hypot(mir_px[4][0] - mir_px[6][0], mir_px[4][1] - mir_px[6][1]) < 0.18 * palm
-                        except Exception:
-                            pass
-                        if index_ext:
-                            dock_anchor = None
+                                dock_cx, dock_cy = dock_anchor
+                            else:
+                                dock_anchor = None
+                                dock_cx = 0.35 * rx + 0.65 * dock_cx
+                                dock_cy = 0.35 * ry + 0.65 * dock_cy
                     cursor_active = base_pointer
                     cursor_x, cursor_y = dock_cx, dock_cy
                     hovered_slot = _dock_hit_test(cursor_x, cursor_y)
-                    event = dock_tap.update(index_ext, base_pointer, now, index_ratio=index_ratio, thumb_index_touch=thumb_touch)
+                    event = pinch_det.update(pinch_ratio, base_pointer, now)
+                    pinch_pressed = pinch_det.pressed
                     if event == "click":
                         click_until = now + 0.15
                 cursor_clicking = now < click_until
             else:
-                # Leaving DOCK: clear stale pointer/anchor/tap state.
+                # Leaving the panels: clear stale pointer/anchor/tap state.
                 dock_anchor = None
-                dock_tap._reset()
+                pinch_det.reset()
 
             # air media detection
             if hands and (now - last_media) > 1.0:
@@ -649,13 +730,25 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                 "volume": {"value": int(vol_state.get("value", 0)), "locked": not control_mode_active, "active_hand": bool(vol_state.get("active", False))},
                 "brightness": {"value": int(bri_state.get("value", 0)), "locked": not control_mode_active, "active_hand": bool(bri_state.get("active", False))},
                 "auto_lock_remaining": float(5.0 - (now - last_control_activity)) if control_mode_active else 0.0,
-                "cursor": {"active": cursor_active, "x": float(cursor_x), "y": float(cursor_y), "clicking": cursor_clicking, "hovered_slot": hovered_slot},
+                "cursor": {
+                    "active": cursor_active,
+                    "x": float(cursor_x),
+                    "y": float(cursor_y),
+                    "clicking": cursor_clicking,
+                    "hovered_slot": hovered_slot,
+                    "pinch_progress": float(pinch_progress),
+                    "pinch_pressed": bool(pinch_pressed),
+                },
                 "hands": hands_payload,
                 "shutter": {
                     "active": mode.startswith("SHUTTER"),
                     "selected_slot": shutter_selected,
                     "countdown": float(shutter_countdown),
                     "status": shutter_flash_text or "",
+                    "state": (
+                        "COUNTDOWN" if mode == "SHUTTER_COUNTDOWN"
+                        else ("SAVED" if shutter_flash_text else "SELECT")
+                    ) if mode.startswith("SHUTTER") else "IDLE",
                     "bindings": bindings,
                 },
                 "shutdown": {
@@ -759,6 +852,20 @@ def _launch_dock_slot(index, config_dir):
     except Exception:
         pass
     return "none"
+
+
+def _shutter_slot_from_cmd(cmd):
+    """Extract the shutter binding slot from a UI command.
+
+    The React Shutter Studio sends `slot`; older builds used `slot_name`.
+    Both are accepted so the UI and backend never disagree again.
+    """
+    if not isinstance(cmd, dict):
+        return None
+    slot = cmd.get("slot") or cmd.get("slot_name")
+    if not slot:
+        return None
+    return str(slot)
 
 
 def _load_settings(config_dir):

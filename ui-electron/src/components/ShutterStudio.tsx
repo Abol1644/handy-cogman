@@ -59,8 +59,13 @@ export default function ShutterStudio({ state, hands, send, handHoverId, t, lang
     <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center pt-[300px]">
       <div
         dir={t.dir}
-        className="pointer-events-auto w-[760px] rounded-[28px] border border-white/10 bg-zinc-950/85 p-6 shadow-2xl backdrop-blur-2xl"
+        data-interactive="true"
+        data-id="shutter-panel"
+        className="glass-modal pointer-events-auto w-[760px] rounded-[28px] p-6"
       >
+        {/* frosted grain */}
+        <div className="glass-noise pointer-events-none absolute inset-0 z-0 rounded-[28px] opacity-[0.14]" />
+        <div className="relative z-10">
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-lg font-semibold tracking-wide text-white">{t.shutter.title}</h2>
           <div className="flex items-center gap-3">
@@ -78,10 +83,11 @@ export default function ShutterStudio({ state, hands, send, handHoverId, t, lang
           </div>
         </div>
         <div className="flex gap-6">
-          <div className="relative h-[300px] w-1/2 overflow-hidden rounded-2xl border border-cyan-400/20 bg-black/50">
-            <canvas ref={canvasRef} className="h-full w-full" />
+          <div className="glass-card relative h-[300px] w-1/2 overflow-hidden rounded-2xl">
+            <div className="glass-noise pointer-events-none absolute inset-0 z-0 rounded-2xl opacity-[0.12]" />
+            <canvas ref={canvasRef} className="relative z-10 h-full w-full" />
             {active && (
-              <div className="absolute inset-0 flex items-center justify-center">
+              <div className="absolute inset-0 z-20 flex items-center justify-center">
                 <div className="num-fa text-5xl font-bold text-cyan-300">{countdown.toFixed(1)}s</div>
               </div>
             )}
@@ -98,13 +104,9 @@ export default function ShutterStudio({ state, hands, send, handHoverId, t, lang
                   data-interactive="true"
                   data-id={id}
                   data-hand-hover={hovered}
-                  onClick={() => send({ action: 'start_shutter', slot_name: s })}
-                  className={`rounded-xl border px-4 py-2 text-left text-sm transition ${
-                    isSel
-                      ? 'border-cyan-300 bg-cyan-400/20 text-cyan-100'
-                      : hovered
-                      ? 'border-cyan-300/70 bg-white/15 text-white'
-                      : 'border-white/10 bg-white/5 text-white/80 hover:bg-white/10'
+                  onClick={() => send({ action: 'start_shutter', slot: s })}
+                  className={`glass-card pointer-events-auto rounded-xl px-4 py-2 text-left text-sm ${
+                    isSel ? 'border-cyan-300/80 text-cyan-100' : 'text-white/85'
                   }`}
                 >
                   {label}
@@ -116,7 +118,7 @@ export default function ShutterStudio({ state, hands, send, handHoverId, t, lang
               data-id="shutter-cancel"
               data-hand-hover={handHoverId === 'shutter-cancel'}
               onClick={() => send({ action: 'cancel_shutter' })}
-              className="mt-auto rounded-xl bg-red-500/25 px-4 py-2 text-sm text-red-100 hover:bg-red-500/35"
+              className="glass-card pointer-events-auto mt-auto rounded-xl px-4 py-2 text-sm text-red-100"
             >
               {t.shutter.cancel}
             </button>
@@ -127,6 +129,7 @@ export default function ShutterStudio({ state, hands, send, handHoverId, t, lang
             {status === 'SAVED!' ? t.shutter.saved : status}
           </div>
         )}
+        </div>
       </div>
     </div>
   )

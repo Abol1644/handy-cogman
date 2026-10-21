@@ -21,7 +21,7 @@ export default function DynamicIsland({ state, connected, t, lang, onToggleLang,
       {/* Crisp status capsule at the very top edge */}
       <motion.div
         layout
-        className="mt-2 flex items-center gap-3 rounded-full border border-white/10 bg-black/80 px-5 py-2 shadow-2xl backdrop-blur-2xl"
+        className="glass-panel mt-2 flex items-center gap-3 rounded-full px-5 py-2"
       >
         <span className={`h-2.5 w-2.5 rounded-full ${connected ? 'bg-emerald-400 animate-pulse' : 'bg-red-500'}`} />
         <span className="text-[11px] font-medium tracking-widest text-white/70">
@@ -51,7 +51,7 @@ export default function DynamicIsland({ state, connected, t, lang, onToggleLang,
           layoutId="control-hud"
           initial={{ opacity: 0, y: -12 }}
           animate={{ opacity: 1, y: 0 }}
-          className="mt-3 w-[420px] rounded-3xl border border-white/10 bg-black/70 p-4 shadow-2xl backdrop-blur-2xl"
+          className="glass-panel mt-3 w-[420px] rounded-3xl p-4"
         >
           <div className="flex items-center gap-4">
             <div className="flex-1">

@@ -61,13 +61,18 @@ export default function AppDock({ state, send, handHoverId, t }: any) {
     <div dir="ltr" className="fixed inset-x-0 top-0 z-40 flex flex-col items-center">
       {/* Top dark blurred aura (matches Screen.svg) */}
       <div className="pointer-events-none absolute -top-24 left-1/2 h-56 w-[906px] -translate-x-1/2 rounded-full bg-gradient-to-b from-[#292929] to-black opacity-70 blur-[25px]" />
+      {/* Ambient glow behind the glass dock */}
+      <div className="pointer-events-none absolute top-[34px] left-1/2 h-40 w-[820px] -translate-x-1/2 rounded-full bg-cyan-400/10 blur-[60px]" />
 
       <motion.div
-        className="relative mt-[54px] flex items-center gap-[64px]"
+        className="glass-panel relative mt-[54px] flex items-center gap-[64px] rounded-[44px] px-10 py-5"
         initial="hidden"
         animate="show"
         variants={{ show: { transition: { staggerChildren: 0.045 } } }}
       >
+        {/* frosted grain texture */}
+        <div className="glass-noise pointer-events-none absolute inset-0 z-0 rounded-[44px] opacity-[0.16]" />
+        <div className="relative z-10 flex items-center gap-[64px]">
         {Array.from({ length: 6 }).map((_, i) => {
           const Icon = ICONS[i]
           const hovered = handHoverId === `dock-${i}`
@@ -107,6 +112,7 @@ export default function AppDock({ state, send, handHoverId, t }: any) {
             </motion.div>
           )
         })}
+        </div>
       </motion.div>
 
       {/* Bottom-center close button */}

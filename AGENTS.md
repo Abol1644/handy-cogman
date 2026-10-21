@@ -46,6 +46,17 @@ Pinch distance (thumb tip 4 to index tip 8) maps to 0..100 via ratio to frame wi
 - Selected language persists in `localStorage` (`ga-lang`) AND `config/settings.json` (`{"language": "fa"|"en"}`).
 - Language switcher pill: top Dynamic Island, Shutter Studio panel, and Electron tray menu.
 
+## Virtual Cursor Interaction (Pinch Midpoint)
+- Cursor position = midpoint of Thumb Tip (4) and Index Tip (8) -> `pinch_midpoint()` in `src/controllers/app_launcher.py`.
+- Click = pinch thumb+index together: `pinch_ratio = |4-8| / palm_size < 0.28` (rising edge, hysteresis re-arm at `> 0.40`).
+- Cursor freezes at the pre-pinch threshold (`< 0.36`) so the final pinch causes zero drift.
+- `cursor.pinch_progress` (0 = open, 1 = touching) is streamed to the UI for the shrinking ring.
+
+## Shutter Command Contract
+- The React Shutter Studio sends `{"action": "start_shutter", "slot": "<slot_key>"}`.
+- The backend accepts `slot` OR `slot_name` (via `_shutter_slot_from_cmd`) and immediately starts the 3s countdown.
+- Without a slot the backend just enters `SHUTTER_SELECT`.
+
 ## Shortcuts & Non-Blocking Rules
 - In-window keys: `m` (Dock), `v` (Control Mode), `s` (Shutter Studio).
 - Global shortcuts (Electron `globalShortcut`): `Alt+M`, `Alt+V`, `Alt+S` - required because the overlay loses keyboard focus after an external app launches or when `setIgnoreMouseEvents(true)` is active.

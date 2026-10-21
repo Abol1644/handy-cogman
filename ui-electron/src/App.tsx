@@ -181,6 +181,11 @@ export default function App() {
           setDwell(0)
           return
         }
+        // Do not let the dwell assist fight the pinch-to-click gesture.
+        if ((cursor.pinch_progress || 0) > 0.45) {
+          setDwell(0)
+          return
+        }
         const p = Math.min(1, (now - dwellStartRef.current) / DWELL_MS)
         setDwell(p)
         if (p >= 1 && !clickedRef.current) {
@@ -192,7 +197,7 @@ export default function App() {
       }
     }, 40)
     return () => clearInterval(iv)
-  }, [cursor.active, cursor.x, cursor.y, fireClick])
+  }, [cursor.active, cursor.x, cursor.y, cursor.pinch_progress, fireClick])
 
   // Pinch / index-tap click edge from backend
   useEffect(() => {

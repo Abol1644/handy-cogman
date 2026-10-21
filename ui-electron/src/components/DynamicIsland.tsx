@@ -1,13 +1,20 @@
 import React from 'react'
 import { motion } from 'framer-motion'
 
-export default function DynamicIsland({ state, connected }: any) {
+export default function DynamicIsland({ state, connected, t, lang, onToggleLang, handHoverId }: any) {
   const mode = state?.mode || 'STANDBY'
   const volume = state?.volume?.value ?? 0
   const brightness = state?.brightness?.value ?? 0
   const autoLock = state?.auto_lock_remaining ?? 0
   const isControl = mode === 'CONTROL'
   const hands = state?.hands?.length || 0
+
+  const badgeText =
+    mode === 'CONTROL' ? t.status.control
+    : mode === 'DOCK' ? t.status.dock
+    : mode === 'SHUTTER' ? t.status.shutter
+    : mode === 'SHUTDOWN_COUNTDOWN' ? t.status.shutdown
+    : t.status.standby
 
   return (
     <div className="pointer-events-none fixed inset-x-0 top-0 z-50 flex flex-col items-center">
@@ -18,9 +25,24 @@ export default function DynamicIsland({ state, connected }: any) {
       >
         <span className={`h-2.5 w-2.5 rounded-full ${connected ? 'bg-emerald-400 animate-pulse' : 'bg-red-500'}`} />
         <span className="text-[11px] font-medium tracking-widest text-white/70">
-          {connected ? 'GESTURE ASSISTANT' : 'OFFLINE'}
+          {connected ? t.status.connected : t.status.offline}
         </span>
-        <span className="text-[11px] text-cyan-300/90">{hands > 0 ? `${hands} hand` : 'no hand'}</span>
+        <span className="text-[11px] text-cyan-300/90">
+          {hands > 0 ? `${hands} ${hands > 1 ? t.status.hands : t.status.hand}` : t.status.noHand}
+        </span>
+        <span className="text-[11px] font-semibold text-white/90">{badgeText}</span>
+
+        {/* Language switcher pill */}
+        <button
+          data-interactive="true"
+          data-id="lang-toggle"
+          data-hand-hover={handHoverId === 'lang-toggle'}
+          onClick={onToggleLang}
+          title={t.language.switch}
+          className="lang-pill pointer-events-auto ml-1 px-2.5 py-0.5 text-[11px] font-semibold text-white"
+        >
+          {lang === 'en' ? 'فا' : 'EN'}
+        </button>
       </motion.div>
 
       {/* Control Mode neon equalizer HUD */}
@@ -34,8 +56,8 @@ export default function DynamicIsland({ state, connected }: any) {
           <div className="flex items-center gap-4">
             <div className="flex-1">
               <div className="mb-1 flex justify-between text-[11px] text-white/70">
-                <span>Volume · Right Hand</span>
-                <span>{volume}%</span>
+                <span>{t.control.volume}</span>
+                <span className="num-fa">{volume}%</span>
               </div>
               <div className="h-2 overflow-hidden rounded-full bg-white/10">
                 <motion.div
@@ -47,8 +69,8 @@ export default function DynamicIsland({ state, connected }: any) {
             </div>
             <div className="flex-1">
               <div className="mb-1 flex justify-between text-[11px] text-white/70">
-                <span>Brightness · Left Hand</span>
-                <span>{brightness}%</span>
+                <span>{t.control.brightness}</span>
+                <span className="num-fa">{brightness}%</span>
               </div>
               <div className="h-2 overflow-hidden rounded-full bg-white/10">
                 <motion.div

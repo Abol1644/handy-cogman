@@ -32,11 +32,18 @@ const CloseIcon = ({ className = '' }: any) => (
 )
 
 const ICONS = [TelegramIcon, SparkleIcon, PlusIcon, PlusIcon, PlusIcon, GearIcon]
-const DEFAULT_LABELS = ['Telegram', 'Gemini AI', 'Add App', 'Add App', 'Add App', 'Shutter Studio']
 
-export default function AppDock({ state, send, handHoverId }: any) {
+export default function AppDock({ state, send, handHoverId, t }: any) {
   const slots = state?.dock_slots || []
-  const labels = slots.map((s: any, i: number) => s?.name || DEFAULT_LABELS[i])
+  const defaultLabels = [
+    t.dock.telegram,
+    t.dock.gemini,
+    t.dock.addApp,
+    t.dock.addApp,
+    t.dock.addApp,
+    t.dock.settings,
+  ]
+  const labels = slots.map((s: any, i: number) => s?.name || defaultLabels[i])
 
   const handleClick = async (i: number) => {
     if (i === 5) { send({ action: 'start_shutter' }); return }
@@ -50,7 +57,8 @@ export default function AppDock({ state, send, handHoverId }: any) {
   }
 
   return (
-    <div className="fixed inset-x-0 top-0 z-40 flex flex-col items-center">
+    // The dock row keeps the exact Screen.svg geometry (always LTR ordering).
+    <div dir="ltr" className="fixed inset-x-0 top-0 z-40 flex flex-col items-center">
       {/* Top dark blurred aura (matches Screen.svg) */}
       <div className="pointer-events-none absolute -top-24 left-1/2 h-56 w-[906px] -translate-x-1/2 rounded-full bg-gradient-to-b from-[#292929] to-black opacity-70 blur-[25px]" />
 
@@ -75,6 +83,7 @@ export default function AppDock({ state, send, handHoverId }: any) {
                 whileHover={{ scale: 1.14 }}
                 animate={hovered ? { scale: 1.14 } : { scale: 1 }}
                 onClick={() => handleClick(i)}
+                title={labels[i]}
                 className="squircle flex h-[96px] w-[96px] items-center justify-center text-zinc-800"
               >
                 {assigned ? (
@@ -89,6 +98,7 @@ export default function AppDock({ state, send, handHoverId }: any) {
               {hovered && (
                 <motion.div
                   layoutId="dock-label"
+                  dir={t.dir}
                   className="absolute -bottom-9 whitespace-nowrap rounded-full border border-white/20 bg-black/70 px-3 py-1 text-xs text-white backdrop-blur-xl"
                 >
                   {labels[i]}
@@ -107,6 +117,7 @@ export default function AppDock({ state, send, handHoverId }: any) {
         whileHover={{ scale: 1.14 }}
         animate={handHoverId === 'dock-close' ? { scale: 1.14 } : { scale: 1 }}
         onClick={() => send({ action: 'set_mode', mode: 'STANDBY' })}
+        title={t.dock.close}
         className="squircle relative mt-[40px] flex h-[72px] w-[72px] items-center justify-center text-zinc-700"
       >
         <CloseIcon className="h-7 w-7" />

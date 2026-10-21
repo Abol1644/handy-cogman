@@ -6,11 +6,53 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
+
+
+# Windows process creation flags: run the child fully detached so it can never
+# block (or hold) the camera / gesture / websocket loops.
+DETACHED_PROCESS = 0x00000008
+CREATE_NEW_PROCESS_GROUP = 0x00000200
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+
+IS_WINDOWS = sys.platform == "win32"
+
+
+def launch_detached_async(target: str, is_url: bool = False) -> bool:
+    """Launch an app/URL on a background thread so the main loop never stalls."""
+    if not target:
+        return False
+
+    def _worker() -> None:
+        try:
+            if is_url:
+                os.startfile(target)
+                return
+            flags = 0
+            if IS_WINDOWS:
+                flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB
+            subprocess.Popen(
+                [target],
+                shell=False,
+                close_fds=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=flags,
+            )
+        except Exception:
+            try:
+                os.startfile(target)
+            except Exception:
+                pass
+
+    threading.Thread(target=_worker, daemon=True, name="LauncherThread").start()
+    return True
 
 
 DEFAULT_APPS = [
@@ -269,26 +311,23 @@ class AppLauncher:
             self.close_menu()
 
     def launch_app(self, app: Dict[str, Any]) -> None:
+        """Launch an app without ever blocking the calling loop."""
         try:
             atype = app.get("type", "exe")
             if atype == "url":
-                os.startfile(app["path"])
+                launch_detached_async(app.get("path", ""), is_url=True)
             elif atype == "action":
                 if app.get("action") == "close_menu":
                     self.close_menu()
             else:
                 path = app.get("path", "")
                 if path == "wt.exe":
-                    try:
-                        subprocess.Popen(["wt.exe"])
-                    except Exception:
-                        subprocess.Popen(["cmd.exe"])
+                    launch_detached_async("wt.exe")
                 else:
-                    subprocess.Popen([path], shell=False)
+                    launch_detached_async(path)
         except Exception:
-            # Fallback via os.startfile for executables.
             try:
-                os.startfile(app.get("path", ""))
+                launch_detached_async(app.get("path", ""), is_url=True)
             except Exception:
                 pass
         self.last_launch = time.time()

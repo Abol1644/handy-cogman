@@ -2,6 +2,51 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ------------------------------------------------------------------ */
+/* Custom fonts (copied from src/assets)                              */
+/* font-en -> Manrope (Latin / English)                               */
+/* font-fa -> IRANSansX (Persian / Farsi) + Iranian digits variant     */
+/* ------------------------------------------------------------------ */
+@font-face {
+  font-family: 'font-en';
+  src: url('./assets/fonts/Manrope-VariableFont_wght.ttf') format('truetype-variations');
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'font-fa';
+  src: url('./assets/fonts/IRANSansX-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'font-fa';
+  src: url('./assets/fonts/IRANSansX-DemiBold.woff2') format('woff2');
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'font-fa';
+  src: url('./assets/fonts/IRANSansX-Bold.woff2') format('woff2');
+  font-weight: 700 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'font-fa-num';
+  src: url('./assets/fonts/IRANSansXFaNum-Regular.woff') format('woff');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
 html, body, #root, .app-root {
   background: transparent !important;
   height: 100%;
@@ -11,6 +56,26 @@ html, body, #root, .app-root {
 }
 
 * { -webkit-user-drag: none; }
+
+html.font-en, body.font-en, .font-en {
+  font-family: 'font-en', 'Segoe UI', system-ui, sans-serif;
+}
+
+html.font-fa, body.font-fa, .font-fa {
+  font-family: 'font-fa', 'Tahoma', sans-serif;
+}
+
+html.font-fa .num-fa, .font-fa .num-fa {
+  font-family: 'font-fa-num', 'font-fa', sans-serif;
+}
+
+/* Persian text is a touch larger / looser for legibility */
+html.font-fa body, .font-fa {
+  letter-spacing: 0;
+  line-height: 1.7;
+}
+
+[dir='rtl'] .rtl-flip { transform: scaleX(-1); }
 
 .squircle {
   border-radius: 22px;
@@ -31,3 +96,15 @@ html, body, #root, .app-root {
     0 12px 28px rgba(0,0,0,0.32);
 }
 
+.lang-pill {
+  border-radius: 9999px;
+  border: 1px solid rgba(255,255,255,0.18);
+  background: rgba(255,255,255,0.10);
+  backdrop-filter: blur(14px);
+  transition: background 0.18s ease, box-shadow 0.18s ease;
+}
+
+.lang-pill[data-hand-hover='true'] {
+  background: rgba(34,211,238,0.22);
+  box-shadow: 0 0 0 3px rgba(34,211,238,0.45), 0 0 22px rgba(34,211,238,0.45);
+}

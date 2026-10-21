@@ -62,19 +62,26 @@ class BridgeServer:
         self.clients.add(websocket)
         try:
             if self.state:
-                await websocket.send(json.dumps(self.state))
+                try:
+                    await websocket.send(json.dumps(self.state))
+                except Exception:
+                    pass
             async for raw in websocket:
+                # Every message is handled in isolation: a single malformed or
+                # failing command must NEVER tear down the listener loop.
                 try:
                     cmd = json.loads(raw)
+                    if not isinstance(cmd, dict):
+                        continue
+                    with self._lock:
+                        self._commands.append(cmd)
+                    if self.command_handler is not None:
+                        try:
+                            self.command_handler(cmd)
+                        except Exception:
+                            pass
                 except Exception:
                     continue
-                with self._lock:
-                    self._commands.append(cmd)
-                if self.command_handler is not None:
-                    try:
-                        self.command_handler(cmd)
-                    except Exception:
-                        pass
         except Exception:
             pass
         finally:

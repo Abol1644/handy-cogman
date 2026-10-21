@@ -38,6 +38,20 @@ Pinch distance (thumb tip 4 to index tip 8) maps to 0..100 via ratio to frame wi
 - Electron + React + Vite + Tailwind + Framer Motion overlay in ui-electron/.
 - `python main.py` starts backend and spawns Electron; `--backend-only` for UI dev.
 
+## Fonts & i18n
+- Source fonts live in `src/assets/` (user-provided) and are mirrored to `ui-electron/src/assets/fonts/` for Vite bundling.
+  - `font-en` -> Manrope-VariableFont_wght.ttf (Latin/English)
+  - `font-fa` -> IRANSansX-Regular/DemiBold/Bold.woff2 + IRANSansXFaNum-Regular.woff (Persian + Iranian digits)
+- Translations live in `ui-electron/src/i18n.ts` (`en` / `fa` dictionaries). `dir` is set to `rtl` for `fa`, `ltr` for `en`.
+- Selected language persists in `localStorage` (`ga-lang`) AND `config/settings.json` (`{"language": "fa"|"en"}`).
+- Language switcher pill: top Dynamic Island, Shutter Studio panel, and Electron tray menu.
+
+## Shortcuts & Non-Blocking Rules
+- In-window keys: `m` (Dock), `v` (Control Mode), `s` (Shutter Studio).
+- Global shortcuts (Electron `globalShortcut`): `Alt+M`, `Alt+V`, `Alt+S` - required because the overlay loses keyboard focus after an external app launches or when `setIgnoreMouseEvents(true)` is active.
+- NEVER launch apps synchronously in the camera/gesture loop: use `launch_detached_async()` (background thread + `DETACHED_PROCESS`).
+- After any action: reset the click lock (`_reset_click_lock()`) so the dwell timer / anchor / tap detector cannot stay stuck.
+
 ## Mandatory Stage-Commit Rule
 - After completing each major phase/stage, create a clean atomic Git commit before starting the next stage.
 - Do not mix unrelated phase changes in a single commit when avoidable.

@@ -170,6 +170,48 @@ def run_check() -> int:
         bright.close()
         return 1
 
+    print("[check] Testing fonts, i18n & settings...")
+    try:
+        fonts_dir = os.path.join(UI_DIR, "src", "assets", "fonts")
+        expected_fonts = [
+            "IRANSansX-Regular.woff2",
+            "IRANSansX-DemiBold.woff2",
+            "IRANSansX-Bold.woff2",
+            "IRANSansXFaNum-Regular.woff",
+            "Manrope-VariableFont_wght.ttf",
+        ]
+        for fname in expected_fonts:
+            assert os.path.exists(os.path.join(fonts_dir, fname)), fname
+        i18n_path = os.path.join(UI_DIR, "src", "i18n.ts")
+        assert os.path.exists(i18n_path), "i18n.ts missing"
+        with open(i18n_path, "r", encoding="utf-8") as f:
+            i18n_src = f.read()
+        assert "toggle_control_mode" in i18n_src and "system_shutdown" in i18n_src
+        css_path = os.path.join(UI_DIR, "src", "index.css")
+        with open(css_path, "r", encoding="utf-8") as f:
+            css_src = f.read()
+        assert "font-family: 'font-fa'" in css_src, "font-fa @font-face missing"
+        assert "font-family: 'font-en'" in css_src, "font-en @font-face missing"
+        # Settings persistence round-trip (language).
+        import tempfile
+        sdir = tempfile.mkdtemp()
+        _save_settings(sdir, {"language": "fa"})
+        assert _load_settings(sdir).get("language") == "fa"
+        _save_settings(sdir, {"language": "en"})
+        assert _load_settings(sdir).get("language") == "en"
+        # Non-blocking launcher must return immediately.
+        from src.controllers.app_launcher import launch_detached_async
+        t0 = time.time()
+        launch_detached_async(os.path.join(tempfile.gettempdir(), "nonexistent-ga-probe.exe"))
+        elapsed = time.time() - t0
+        assert elapsed < 0.2, f"launch blocked for {elapsed:.3f}s"
+        print(f"[check] Fonts & i18n: OK ({len(expected_fonts)} fonts, launcher {elapsed*1000:.1f}ms)")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[check] Fonts & i18n: FAIL - {exc}")
+        tracker.close()
+        bright.close()
+        return 1
+
     print("[check] Checking Electron build...")
     try:
         dist = os.path.join(UI_DIR, "dist")
@@ -288,6 +330,21 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
     dock_anchor = None
     click_until = 0.0
 
+    settings = _load_settings(CONFIG_DIR)
+    language = settings.get("language", "en")
+    if not os.path.exists(os.path.join(CONFIG_DIR, "settings.json")):
+        _save_settings(CONFIG_DIR, settings)
+
+    def _reset_click_lock():
+        """Clear any stuck click / dwell / anchor state after an action."""
+        nonlocal click_until, dock_anchor
+        click_until = 0.0
+        dock_anchor = None
+        try:
+            dock_tap._reset()
+        except Exception:
+            pass
+
     # air media tracking
     index_x_history = []
     fist_start = None
@@ -313,22 +370,46 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                         mode = "SHUTDOWN_COUNTDOWN"
                     else:
                         mode = requested
+                    _reset_click_lock()
                 elif action == "trigger_slot":
                     idx = int(cmd.get("index", -1))
-                    _launch_dock_slot(idx, CONFIG_DIR)
+                    result = _launch_dock_slot(idx, CONFIG_DIR)
+                    if result == "settings":
+                        mode = "SHUTTER_SELECT"
+                    else:
+                        # Close the dock after an action so gestures resume cleanly.
+                        mode = "NORMAL"
+                    _reset_click_lock()
                 elif action == "assign_slot":
                     idx = int(cmd.get("index", -1))
                     path = cmd.get("path")
                     icon = cmd.get("icon")
                     if 0 <= idx < 6 and path:
                         _assign_dock_slot(idx, path, icon, CONFIG_DIR)
+                    _reset_click_lock()
                 elif action == "start_shutter":
                     mode = "SHUTTER_SELECT"
+                    _reset_click_lock()
                 elif action == "cancel_shutter":
                     mode = "NORMAL"
+                    _reset_click_lock()
                 elif action == "cancel_shutdown":
                     app_launcher.system_actions.cancel_shutdown()
                     mode = "NORMAL"
+                    _reset_click_lock()
+                elif action == "toggle_control":
+                    if now - last_control_toggle >= 1.2:
+                        control_mode_active = not control_mode_active
+                        last_control_toggle = now
+                        last_control_activity = now
+                    _reset_click_lock()
+                elif action == "set_language":
+                    lang = str(cmd.get("lang", "en")).lower()
+                    if lang in ("en", "fa"):
+                        settings["language"] = lang
+                        _save_settings(CONFIG_DIR, settings)
+                        language = lang
+                    _reset_click_lock()
                 elif action == "air_media":
                     c = cmd.get("command")
                     if c == "play_pause":
@@ -583,6 +664,7 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                     "dry_run": bool(app_launcher.system_actions.dry_run),
                 },
                 "dock_slots": dock_slots,
+                "settings": {"language": language},
             }
             bridge.update_state(state)
 
@@ -641,9 +723,12 @@ def _assign_dock_slot(index, path, icon, config_dir):
 
 
 def _launch_dock_slot(index, config_dir):
+    """Launch a dock slot WITHOUT blocking the camera/gesture loop."""
+    from src.controllers.app_launcher import launch_detached_async
+
     slots = _load_dock_slots(config_dir)
     if not slots or index < 0 or index >= len(slots):
-        return
+        return "none"
     slot = slots[index]
     stype = slot.get("type")
     path = slot.get("path")
@@ -660,22 +745,41 @@ def _launch_dock_slot(index, config_dir):
                         path = c
                         break
             if path:
-                os.startfile(path)
-        elif stype == "url":
-            os.startfile(path or "https://gemini.google.com")
-        elif stype == "settings":
-            pass
-        elif path:
-            if str(path).lower().endswith((".bat", ".cmd")):
-                subprocess.Popen([path], shell=True)
-            else:
-                os.startfile(path)
+                launch_detached_async(path)
+                return "launched"
+            return "none"
+        if stype == "url":
+            launch_detached_async(path or "https://gemini.google.com", is_url=True)
+            return "launched"
+        if stype == "settings":
+            return "settings"
+        if path:
+            launch_detached_async(path)
+            return "launched"
     except Exception:
-        try:
-            if path:
-                os.startfile(path)
-        except Exception:
-            pass
+        pass
+    return "none"
+
+
+def _load_settings(config_dir):
+    path = os.path.join(config_dir, "settings.json")
+    defaults = {"language": "en"}
+    try:
+        if os.path.exists(path):
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                defaults.update(data)
+    except Exception:
+        pass
+    return defaults
+
+
+def _save_settings(config_dir, settings):
+    path = os.path.join(config_dir, "settings.json")
+    os.makedirs(config_dir, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(settings, f, indent=2)
 
 
 def _dock_hit_test(cx, cy):

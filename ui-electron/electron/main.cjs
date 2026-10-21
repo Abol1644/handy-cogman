@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, screen, globalShortcut } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -91,11 +91,40 @@ app.whenReady().then(() => {
       { label: 'Open Dock', click: () => win && win.webContents.send('cmd', { action: 'set_mode', mode: 'DOCK' }) },
       { label: 'Shutter Studio', click: () => win && win.webContents.send('cmd', { action: 'start_shutter' }) },
       { label: 'Unlock Vol/Bright', click: () => win && win.webContents.send('cmd', { action: 'toggle_control' }) },
+      {
+        label: 'Language',
+        submenu: [
+          { label: 'English (EN)', click: () => win && win.webContents.send('cmd', { action: 'set_language', lang: 'en' }) },
+          { label: 'فارسی (FA)', click: () => win && win.webContents.send('cmd', { action: 'set_language', lang: 'fa' }) },
+        ],
+      },
       { type: 'separator' },
       { label: 'Quit', click: () => app.quit() },
     ]);
     tray.setContextMenu(ctx);
   } catch (e) {}
+
+  // Global shortcuts: these keep working even when the overlay window does
+  // NOT have keyboard focus (e.g. after an external app was launched or
+  // setIgnoreMouseEvents(true) is active).
+  const shortcuts = {
+    'Alt+M': { action: 'set_mode', mode: 'DOCK' },
+    'Alt+V': { action: 'toggle_control' },
+    'Alt+S': { action: 'start_shutter' },
+  };
+  for (const [accel, cmd] of Object.entries(shortcuts)) {
+    try {
+      globalShortcut.register(accel, () => {
+        if (win && !win.isDestroyed()) {
+          win.webContents.send('cmd', cmd);
+        }
+      });
+    } catch (e) {}
+  }
+});
+
+app.on('will-quit', () => {
+  try { globalShortcut.unregisterAll(); } catch (e) {}
 });
 
 ipcMain.on('set-ignore-mouse-events', (event, ignore, options) => {
@@ -103,12 +132,42 @@ ipcMain.on('set-ignore-mouse-events', (event, ignore, options) => {
   if (w) w.setIgnoreMouseEvents(ignore, options || {});
 });
 
-ipcMain.handle('dialog:pickApp', async () => {
-  const { canceled, filePaths } = await dialog.showOpenDialog({
-    filters: [{ name: 'Apps', extensions: ['exe', 'lnk', 'bat'] }],
-  });
-  if (canceled || !filePaths || !filePaths.length) return null;
-  const p = filePaths[0];
+ipcMain.handle('dialog:pickApp', async (event) => {
+  const parent = BrowserWindow.fromWebContents(event.sender);
+  // The overlay is transparent + always-on-top, which would hide the native
+  // dialog behind it and make the app look frozen. Temporarily drop the
+  // top-most flag while the dialog is open, then restore it.
+  let wasTop = false;
+  try {
+    if (parent && !parent.isDestroyed()) {
+      wasTop = parent.isAlwaysOnTop();
+      parent.setAlwaysOnTop(false);
+      parent.setIgnoreMouseEvents(false);
+    }
+  } catch (e) {}
+
+  let result = { canceled: true, filePaths: [] };
+  try {
+    const opts = {
+      filters: [{ name: 'Apps', extensions: ['exe', 'lnk', 'bat'] }],
+      properties: ['openFile'],
+    };
+    result = parent && !parent.isDestroyed()
+      ? await dialog.showOpenDialog(parent, opts)
+      : await dialog.showOpenDialog(opts);
+  } catch (e) {
+    result = { canceled: true, filePaths: [] };
+  } finally {
+    try {
+      if (parent && !parent.isDestroyed()) {
+        parent.setAlwaysOnTop(true, 'screen-saver');
+        parent.setIgnoreMouseEvents(true, { forward: true });
+      }
+    } catch (e) {}
+  }
+
+  if (result.canceled || !result.filePaths || !result.filePaths.length) return null;
+  const p = result.filePaths[0];
   let icon = null;
   try {
     const img = await app.getFileIcon(p, { size: 'large' });

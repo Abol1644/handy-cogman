@@ -8,7 +8,7 @@ const SLOTS = [
   'toggle_mute',
 ]
 
-export default function ShutterStudio({ state, hands, send, handHoverId }: any) {
+export default function ShutterStudio({ state, hands, send, handHoverId, t, lang, onToggleLang }: any) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
 
   useEffect(() => {
@@ -57,17 +57,32 @@ export default function ShutterStudio({ state, hands, send, handHoverId }: any) 
 
   return (
     <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center pt-[300px]">
-      <div className="pointer-events-auto w-[760px] rounded-[28px] border border-white/10 bg-zinc-950/85 p-6 shadow-2xl backdrop-blur-2xl">
+      <div
+        dir={t.dir}
+        className="pointer-events-auto w-[760px] rounded-[28px] border border-white/10 bg-zinc-950/85 p-6 shadow-2xl backdrop-blur-2xl"
+      >
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-lg font-semibold tracking-wide text-white">Shutter Studio</h2>
-          <span className="text-xs text-white/50">Hold pose for 3s to bind</span>
+          <h2 className="text-lg font-semibold tracking-wide text-white">{t.shutter.title}</h2>
+          <div className="flex items-center gap-3">
+            <span className="text-xs text-white/50">{t.shutter.subtitle}</span>
+            <button
+              data-interactive="true"
+              data-id="shutter-lang"
+              data-hand-hover={handHoverId === 'shutter-lang'}
+              onClick={onToggleLang}
+              title={t.language.switch}
+              className="lang-pill px-3 py-1 text-xs font-semibold text-white"
+            >
+              {lang === 'en' ? 'فا' : 'EN'}
+            </button>
+          </div>
         </div>
         <div className="flex gap-6">
           <div className="relative h-[300px] w-1/2 overflow-hidden rounded-2xl border border-cyan-400/20 bg-black/50">
             <canvas ref={canvasRef} className="h-full w-full" />
             {active && (
               <div className="absolute inset-0 flex items-center justify-center">
-                <div className="text-5xl font-bold text-cyan-300">{countdown.toFixed(1)}s</div>
+                <div className="num-fa text-5xl font-bold text-cyan-300">{countdown.toFixed(1)}s</div>
               </div>
             )}
           </div>
@@ -76,6 +91,7 @@ export default function ShutterStudio({ state, hands, send, handHoverId }: any) 
               const id = `shutter-${s}`
               const hovered = handHoverId === id
               const isSel = selected === s
+              const label = (t.shutter.actions as any)[s] || s
               return (
                 <button
                   key={s}
@@ -91,7 +107,7 @@ export default function ShutterStudio({ state, hands, send, handHoverId }: any) 
                       : 'border-white/10 bg-white/5 text-white/80 hover:bg-white/10'
                   }`}
                 >
-                  {s}
+                  {label}
                 </button>
               )
             })}
@@ -102,11 +118,15 @@ export default function ShutterStudio({ state, hands, send, handHoverId }: any) 
               onClick={() => send({ action: 'cancel_shutter' })}
               className="mt-auto rounded-xl bg-red-500/25 px-4 py-2 text-sm text-red-100 hover:bg-red-500/35"
             >
-              Cancel
+              {t.shutter.cancel}
             </button>
           </div>
         </div>
-        {status && <div className="mt-3 text-sm font-semibold text-emerald-400">{status}</div>}
+        {status && (
+          <div className="mt-3 text-sm font-semibold text-emerald-400">
+            {status === 'SAVED!' ? t.shutter.saved : status}
+          </div>
+        )}
       </div>
     </div>
   )

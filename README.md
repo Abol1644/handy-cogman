@@ -17,6 +17,11 @@ A real-time, low-latency **Hand Gesture System Assistant** for Windows powered b
 - 🎯 **Anti-Jitter & Lock Mechanism:** Exponential Moving Average (EMA) smoothing and deadzones to prevent accidental triggers during casual hand movements.
 - 🖥️ **Sleek HUD Overlay:** On-screen visual feedback displaying active gestures, percentage bars, landmark tracking, and live FPS.
 
+### Bilingual UI (FA / EN)
+- Persian (FA, RTL, IRANSansX) and English (EN, LTR, Manrope) with an in-app language switcher.
+- Language persists in localStorage and config/settings.json.
+- Shortcuts: m Dock,  Control, s Shutter (plus global Alt+M / Alt+V / Alt+S).
+
 ### Next-Gen UI (Current)
 - Electron + React + Vite + Tailwind + Framer Motion overlay in ui-electron/.
 - Python backend streams state over WebSocket ws://127.0.0.1:8765.

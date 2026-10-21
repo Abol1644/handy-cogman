@@ -1,70 +1,180 @@
 # 🖐️ Gesture Assistant (Windows)
 
-A real-time, low-latency **Hand Gesture System Assistant** for Windows powered by **MediaPipe** and **OpenCV**. Control your system volume, screen brightness, launch applications, and trigger system actions effortlessly using just your laptop webcam.
+A real-time, low-latency **Hand Gesture System Assistant** for Windows. Control your system volume, screen brightness, launch applications, record custom gestures, and trigger system actions — all through your laptop webcam.
+
+Powered by **MediaPipe** (vision) + **Electron / React / Framer Motion** (overlay) + a **Python WebSocket bridge**.
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-blue?logo=python&logoColor=white)
 ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6?logo=windows&logoColor=white)
 ![MediaPipe](https://img.shields.io/badge/Vision-MediaPipe-00C4CC)
+![Electron](https://img.shields.io/badge/UI-Electron%20%2B%20React-47848F?logo=electron)
 ![License](https://img.shields.io/badge/License-MIT-green)
 
 ---
 
 ## ✨ Features
 
-### Phase 1 (Current)
-- 🔊 **Master Volume Control:** Smooth, jitter-free Windows audio control via `pycaw`.
-- 🔆 **Screen Brightness Control:** Real-time display brightness adjustment via `screen-brightness-control` (WMI/DDC).
-- 🎯 **Anti-Jitter & Lock Mechanism:** Exponential Moving Average (EMA) smoothing and deadzones to prevent accidental triggers during casual hand movements.
-- 🖥️ **Sleek HUD Overlay:** On-screen visual feedback displaying active gestures, percentage bars, landmark tracking, and live FPS.
+### 🎚️ Volume & Brightness Control
+- **Master Volume** (Right Hand) and **Screen Brightness** (Left Hand) via a thumb–index pinch.
+- EMA smoothing + deadzones + a **2% change threshold** so values never jitter.
+- **Trigger gate:** control starts **LOCKED (STANDBY)** — nothing changes until you explicitly unlock it.
+- **Auto-lock:** 5 seconds after the last hand is detected, control re-locks itself.
 
-### Bilingual UI (FA / EN)
-- Persian (FA, RTL, IRANSansX) and English (EN, LTR, Manrope) with an in-app language switcher.
-- Language persists in localStorage and config/settings.json.
-- Shortcuts: m Dock,  Control, s Shutter (plus global Alt+M / Alt+V / Alt+S).
+### 🖐️ Shutter Mode — Custom Gesture Recorder
+- Press `s`, pick a slot, hold your pose for a 3-second countdown, and the gesture is bound.
+- Scale- and translation-invariant features (wrist-relative, palm-normalised) + cosine-similarity matching with a 0.6s hold and 1.2s cooldown.
 
-### Next-Gen UI (Current)
-- Electron + React + Vite + Tailwind + Framer Motion overlay in ui-electron/.
-- Python backend streams state over WebSocket ws://127.0.0.1:8765.
-- Run python main.py (backend + Electron) or python main.py --backend-only.
+### 🧊 App Dock & Virtual Cursor
+- A 6-slot **visionOS-style glassmorphic dock**: Telegram, AI (Gemini), 3 custom `+` app slots, and Settings/Shutter.
+- Custom slots open a native Windows file picker and render the app's real Windows icon.
+- **Pinch-midpoint cursor:** the cursor tracks the midpoint of your thumb tip and index tip, so it stays perfectly still while you pinch.
+- **Pinch-to-click:** touching thumb to index fires a click, with hysteresis so a held pinch never double-fires. A 1-second dwell ring is a secondary assist.
 
-### Phase 2 (Current)
-- Shutter Mode: press s, choose slots 1-4, hold pose for 3s to record a custom gesture.
-- Interactive App Launcher: gesture or m toggles menu; index-finger pointer + index tap click.
-- System Actions: lock workstation, safe 5s shutdown countdown, mute toggle.
-- Trigger Mode: default STANDBY; press `v`/SPACE or bind `toggle_control_mode` to unlock Vol/Bright; auto-locks after 5s idle.
-- Config files: config/apps.json, config/custom_gestures.json.
+### 🛡️ System Actions
+- Lock the workstation, safe **5-second shutdown countdown** (cancellable by button or `ESC`), mute toggle, and air-media keys (play/pause, next, prev).
 
-### Roadmap (Upcoming)
-- [ ] **Phase 2 — Interactive App Launcher:** Summon an on-screen radial/grid menu with a gesture and pinch-to-select favorite apps.
-- [ ] **Phase 3 — System Power & Media Actions:** Quick gestures for Play/Pause, Next/Prev track, Lock Screen, and safe Shutdown confirmation.
-- [ ] **Phase 4 — Background Tray Mode:** Run headless in the Windows System Tray with customizable JSON keybindings/app paths.
+### 🌐 Bilingual UI (FA / EN)
+- **Persian (FA)** with RTL layout and the **IRANSansX** typeface (including Iranian digits), **English (EN)** with LTR and **Manrope**.
+- Language switcher in the top island, the Shutter Studio panel, and the system tray.
+- Persisted in `localStorage` **and** `config/settings.json`.
+
+### 🖥️ Overlay Technology
+- Frameless, transparent, always-on-top Electron window that stays click-through until you need it.
+- Dynamic Island status capsule, neon equalizer HUD, holographic 21-point hand skeleton, and a reactor-ring shutdown modal.
 
 ---
 
-##  gesture Controls (Phase 1)
+## 🚀 Getting Started
+
+### 1. Python backend
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python -m pip install -r requirements.txt
+```
+
+The MediaPipe model is **downloaded automatically** on first run to `models/hand_landmarker.task`.
+
+### 2. Electron overlay
+
+```powershell
+cd ui-electron
+npm install
+npm run build
+```
+
+### 3. Run
+
+```powershell
+.\.venv\Scripts\python main.py
+```
+
+This starts the Python vision backend **and** spawns the real Electron overlay.
+
+| Command | What it does |
+| :--- | :--- |
+| `python main.py` | Backend + Electron overlay (everything) |
+| `python main.py --backend-only` | Python backend only (use while developing the UI) |
+| `python main.py --check` | Self-test every subsystem and exit `0` |
+| `python main.py --diagnose-cam` | Test the webcam and print mean B/G/R values |
+| `python main.py --dry-run-power` | Never actually shut down — safe countdown testing |
+
+---
+
+## 🎮 Gesture Controls
 
 | Hand | Gesture | Action |
 | :--- | :--- | :--- |
-| **Right Hand** | 🤏 Pinch (Thumb `4` + Index `8`) | Adjust **System Volume** (0% – 100%) |
-| **Left Hand** | 🤏 Pinch (Thumb `4` + Index `8`) | Adjust **Screen Brightness** (0% – 100%) |
+| **Right Hand** | 🤏 Pinch (thumb `4` + index `8`) | Adjust **System Volume** (0%–100%) |
+| **Left Hand** | 🤏 Pinch (thumb `4` + index `8`) | Adjust **Screen Brightness** (0%–100%) |
 
-> **Tip:** Keep your middle, ring, and pinky fingers folded while pinching to engage active control mode.
+> **Tip:** Fold your middle, ring and pinky fingers while pinching to engage active control mode.
+> Volume and brightness stay **locked** until you unlock control mode.
+
+### Shutter Mode slots
+
+| Key | Binding | What it does |
+| :--- | :--- | :--- |
+| `1` | `toggle_app_menu` | Open / close the App Dock |
+| `2` | `system_shutdown` | Safe 5-second shutdown countdown |
+| `3` | `system_lock` | Lock the Windows workstation |
+| `4` | `toggle_mute` | Mute / unmute the master volume |
+| `5` | `toggle_control_mode` | Unlock / lock Volume & Brightness control |
+
+---
+
+## ⌨️ Keyboard & Tray
+
+| Shortcut | Action |
+| :--- | :--- |
+| `m` | Toggle the App Dock |
+| `v` / `Space` | Toggle Volume/Brightness control mode |
+| `s` | Open Shutter Studio |
+| `1`–`5` | Pick a gesture slot (in Shutter mode) |
+| `c` | Cancel the current Shutter recording |
+| `Esc` | Cancel shutdown → cancel shutter → close the dock |
+| `Alt+M` / `Alt+V` / `Alt+S` | **Global** dock / control / shutter (work even when the overlay has lost focus) |
+
+**System tray menu:** Open Dock · Shutter Studio · Unlock Vol/Bright · Language (EN / FA) · Quit
 
 ---
 
 ## 🏗️ Project Architecture
 
 ```text
-gesture-assistant/
+handy-cogman/
 ├── src/
 │   ├── vision/
-│   │   └── hand_tracker.py      # MediaPipe Hands wrapper & landmark extraction
+│   │   └── hand_tracker.py       # MediaPipe HandLandmarker wrapper (landmarks, handedness, finger states)
 │   ├── gestures/
-│   │   └── gesture_engine.py    # State machine, distance math & EMA smoothing
+│   │   ├── gesture_engine.py     # Pinch → 0..100 mapping, EMA smoothing, deadzones
+│   │   └── custom_gestures.py    # Shutter recorder: features, persistence, matching
 │   ├── controllers/
-│   │   └── system_control.py    # Windows Audio (Pycaw) & Brightness APIs
-│   └── ui/
-│       └── hud.py               # OpenCV HUD overlay & visual bars
-├── main.py                      # Application entry point & webcam loop
-├── requirements.txt             # Python dependencies
-└── AGENTS.md                    # Architecture & rules for AI coding agents
+│   │   ├── system_control.py     # Audio (pycaw) & Brightness (WMI/DDC) controllers
+│   │   ├── app_launcher.py       # Pinch/tap click detection, launch helpers, system actions
+│   │   └── dock_slots.py         # Dock slot config (6 slots) + non-blocking launching
+│   └── bridge/
+│       └── ws_server.py          # Async WebSocket bridge (ws://127.0.0.1:8765)
+├── ui-electron/                   # Electron + React + Vite + Tailwind + Framer Motion
+│   ├── electron/main.cjs          # Transparent, frameless, always-on-top window + tray + shortcuts
+│   ├── electron/preload.cjs       # IPC bridge (click-through, file dialog, commands)
+│   └── src/components/            # DynamicIsland, AppDock, VirtualCursor, ShutterStudio, ShutdownModal
+├── config/                        # apps.json, custom_gestures.json, dock_slots.json, settings.json
+├── models/                        # Auto-downloaded MediaPipe model
+├── main.py                        # Entry point: backend loop, WebSocket server, Electron launcher
+└── requirements.txt
+```
+
+---
+
+## ⚙️ Configuration
+
+| File | Purpose |
+| :--- | :--- |
+| `config/apps.json` | App-menu entries (Calculator, Notepad, Explorer, Terminal, Browser…) |
+| `config/dock_slots.json` | The 6 dock slots and their assigned applications/icons |
+| `config/custom_gestures.json` | Recorded gesture feature vectors, keyed by binding name |
+| `config/settings.json` | Persisted UI language (`"en"` / `"fa"`) |
+
+---
+
+## 🛠️ Troubleshooting
+
+**Green / solid-colour camera frame**
+Some Windows laptop camera drivers ship a broken Media Foundation (MSMF) encoder. The app already works around this by opening the camera with **DirectShow + MJPG** (`cv2.CAP_DSHOW` + `MJPG` fourcc) and discarding the first 5 warm-up frames. Verify with:
+
+```powershell
+.\.venv\Scripts\python main.py --diagnose-cam
+```
+
+**`OSError: [Errno 10048] ... bind on ('127.0.0.1', 8765)`**
+Another instance of the assistant is already running. Close the old one (or kill stray `python` / `electron` processes) and start again.
+
+**Volume / brightness don't respond**
+Control mode starts **locked** by design. Press `v`, or bind and trigger the `toggle_control_mode` gesture.
+
+---
+
+## 📄 License
+
+MIT

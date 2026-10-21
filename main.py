@@ -301,7 +301,18 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
             for cmd in bridge.drain_commands():
                 action = cmd.get("action")
                 if action == "set_mode":
-                    mode = str(cmd.get("mode", mode))
+                    requested = str(cmd.get("mode", mode)).upper()
+                    # Map UI-facing mode names to internal state machine names.
+                    if requested in ("STANDBY", "NORMAL", "CONTROL"):
+                        mode = "NORMAL"
+                    elif requested == "DOCK":
+                        mode = "DOCK"
+                    elif requested == "SHUTTER":
+                        mode = "SHUTTER_SELECT"
+                    elif requested == "SHUTDOWN_COUNTDOWN":
+                        mode = "SHUTDOWN_COUNTDOWN"
+                    else:
+                        mode = requested
                 elif action == "trigger_slot":
                     idx = int(cmd.get("index", -1))
                     _launch_dock_slot(idx, CONFIG_DIR)
@@ -476,6 +487,10 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                     if event == "click":
                         click_until = now + 0.15
                 cursor_clicking = now < click_until
+            else:
+                # Leaving DOCK: clear stale pointer/anchor/tap state.
+                dock_anchor = None
+                dock_tap._reset()
 
             # air media detection
             if hands and (now - last_media) > 1.0:

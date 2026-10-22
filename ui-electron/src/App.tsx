@@ -127,6 +127,10 @@ export default function App() {
           return
         }
       }
+      // Tutorial lockdown: only ESC (handled below) may act while onboarding.
+      if (mode === 'TUTORIAL' && e.key !== 'Escape') {
+        return
+      }
       const k = (e.key || '').toLowerCase()
       if (k === 'm') { send({ action: 'set_mode', mode: 'DOCK' }); e.preventDefault() }
       else if (k === 'v') { send({ action: 'toggle_control' }); e.preventDefault() }

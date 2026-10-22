@@ -205,6 +205,8 @@ def run_check() -> int:
             "ShutterStudio.tsx": ['data-id="shutter-cancel"', 'data-id="shutter-lang"'],
             "ShutdownModal.tsx": ['data-id="shutdown-cancel"'],
             "DynamicIsland.tsx": ['data-id="lang-toggle"'],
+            "TutorialOverlay.tsx": ['data-id="tutorial-skip"', 'data-id="tutorial-finish"',
+                                    'data-id="tutorial-target"'],
         }
         for fname, hooks in expected_hooks.items():
             fpath = os.path.join(comp_dir, fname)
@@ -892,6 +894,19 @@ def run_check() -> int:
         tel2 = build_telemetry(camera_frame=None, preview_enabled=False)
         assert tel2["camera"]["frame"] is None
         assert tel2["camera"]["preview_enabled"] is False
+        # TUTORIAL lockdown: tutorial controls pass, everything else is dropped
+        for allowed in ("start_tutorial", "cancel_tutorial", "complete_tutorial",
+                        "t_key", "press_t", "tutorial"):
+            assert _tutorial_locked_out("TUTORIAL", allowed) is False, allowed
+        for blocked in ("set_mode", "start_shutter", "toggle_control", "toggle_vision",
+                        "toggle_window_mode", "toggle_air_clipboard", "start_calibration",
+                        "toggle_debug", "toggle_voice", "voice_text", "window_action",
+                        "clipboard_grab", "clipboard_drop", "test_action", "air_media",
+                        "set_language", "trigger_slot"):
+            assert _tutorial_locked_out("TUTORIAL", blocked) is True, blocked
+        # ...while other modes are never locked out.
+        assert _tutorial_locked_out("NORMAL", "toggle_voice") is False
+        assert _tutorial_locked_out("DOCK", "start_shutter") is False
         print("[check] JPEG preview & tutorial: OK")
     except Exception as exc:  # noqa: BLE001
         print(f"[check] JPEG preview & tutorial: FAIL - {exc}")
@@ -1366,6 +1381,9 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                     if not isinstance(cmd, dict):
                         continue
                     action = cmd.get("action")
+                    # TUTORIAL lockdown (see _tutorial_locked_out).
+                    if _tutorial_locked_out(mode, action):
+                        continue
                     if action == "set_mode":
                         requested = str(cmd.get("mode", mode)).upper()
                         # Map UI-facing mode names to internal state machine names.
@@ -1668,8 +1686,8 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                         break
 
             # --- v2.0 Sprint 2+3: spatial / clipboard / voice gestures ---
-            # 1) Push-to-talk "thumb up" pose (works in any mode).
-            if hands and vision_enabled:
+            # 1) Push-to-talk "thumb up" pose (works in any mode except tutorial).
+            if hands and vision_enabled and mode != "TUTORIAL":
                 thumb_up = False
                 for hand in hands:
                     fs = hand.get("finger_states") or [False] * 5
@@ -1799,7 +1817,7 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
             pinch_pressed = False
             hovered_slot = None
             if mode in ("DOCK", "SHUTTER_SELECT", "SHUTTER_COUNTDOWN", "SHUTDOWN_COUNTDOWN",
-                        "WINDOW", "CLIPBOARD", "CALIBRATION", "DEBUG", "VOICE"):
+                        "WINDOW", "CLIPBOARD", "CALIBRATION", "DEBUG", "VOICE", "TUTORIAL"):
                 # Support either/both hands: pick the first hand in pointer posture.
                 hand = None
                 for h in hands:
@@ -1860,8 +1878,8 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                 dock_anchor = None
                 pinch_det.reset()
 
-            # air media detection
-            if hands and (now - last_media) > 1.0:
+            # air media detection (paused during the tutorial tour)
+            if hands and mode != "TUTORIAL" and (now - last_media) > 1.0:
                 h0 = hands[0]
                 lm = h0.get("landmarks_norm", [])
                 if lm:
@@ -2164,6 +2182,22 @@ def _shutter_slot_from_cmd(cmd, extra_slots=None):
     if extra_slots and slot in extra_slots:
         return slot
     return None
+
+
+TUTORIAL_ALLOWED_ACTIONS = frozenset({
+    "start_tutorial", "cancel_tutorial", "complete_tutorial",
+    "t_key", "press_t", "tutorial",
+})
+
+
+def _tutorial_locked_out(mode: str, action) -> bool:
+    """True when a command must be ignored because the tutorial is running.
+
+    While the onboarding tour runs, every command except the tutorial
+    controls is dropped so stray gestures, tray clicks or global shortcuts
+    cannot yank the user out of the tutorial or fire real system actions.
+    """
+    return mode == "TUTORIAL" and action not in TUTORIAL_ALLOWED_ACTIONS
 
 
 def _ascii_safe(text, limit: int = 32) -> str:

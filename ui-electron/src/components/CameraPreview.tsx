@@ -79,7 +79,6 @@ export default function CameraPreview({
             src={camera_frame}
             alt="camera preview"
             className="h-full w-full object-cover"
-            style={{ transform: 'scaleX(-1)' }}
           />
           {/* 21-landmark neon skeleton overlay */}
           <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 h-full w-full pointer-events-none">

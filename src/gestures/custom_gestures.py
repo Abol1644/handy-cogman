@@ -55,6 +55,9 @@ class CustomGestureManager:
         self._current_action: Optional[str] = None
         self._match_start: Optional[float] = None
         self._last_trigger: float = 0.0
+        # v2.0: live telemetry for the debug dashboard.
+        self.last_match: Optional[str] = None
+        self.last_score: float = 0.0
         self.load()
 
     # ------------------------------------------------------------------ #
@@ -216,11 +219,15 @@ class CustomGestureManager:
         if best_action is None or best_score < self.similarity_threshold:
             self._current_action = None
             self._match_start = None
+            self.last_match = best_action
+            self.last_score = float(best_score)
             return None
 
         if best_action != self._current_action:
             self._current_action = best_action
             self._match_start = now
+            self.last_match = best_action
+            self.last_score = float(best_score)
             return None
 
         # Same action held.

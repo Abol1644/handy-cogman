@@ -108,6 +108,18 @@ class PinchClickDetector:
         self.pressed = False
         self.last_click = 0.0
 
+    def apply_calibration(self, profile: dict) -> None:
+        """Adopt the user's calibrated pinch thresholds (v2.0)."""
+        try:
+            touch = float(profile.get("pinch_touch_ratio", self.close_threshold))
+            release = float(profile.get("pinch_release_ratio", self.open_threshold))
+        except Exception:
+            return
+        if 0.05 <= touch < 0.9:
+            self.close_threshold = touch
+        if self.close_threshold + 0.03 <= release <= 0.95:
+            self.open_threshold = release
+
     @staticmethod
     def progress(pinch_ratio: float, close_threshold: float = 0.28,
                  open_ratio: float = 0.60) -> float:

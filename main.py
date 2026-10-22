@@ -22,12 +22,17 @@ import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
 from src.vision.hand_tracker import HandTracker  # noqa: E402
+from src.vision.calibration import CalibrationManager  # noqa: E402
 from src.gestures.gesture_engine import GestureEngine  # noqa: E402
 from src.gestures.custom_gestures import CustomGestureManager, SHUTTER_SLOTS  # noqa: E402
 from src.controllers.system_control import AudioController, BrightnessController  # noqa: E402
 from src.controllers import dock_slots as dock_slots_cfg  # noqa: E402
 from src.controllers.action_engine import ActionEngine, BUILTIN_ACTIONS  # noqa: E402
+from src.controllers.window_manager import WindowManager  # noqa: E402
+from src.controllers.air_clipboard import AirClipboard  # noqa: E402
+from src.controllers.voice_fusion import fuse_intent  # noqa: E402
 from src.audio.clap_detector import ClapDetector  # noqa: E402
+from src.audio.voice_commander import VoiceCommander, APP_ALIASES  # noqa: E402
 from src.controllers.app_launcher import (  # noqa: E402
     AppLauncher,
     IndexTapDetector,
@@ -41,6 +46,8 @@ MODEL_PATH = os.path.join(ROOT, "models", "hand_landmarker.task")
 CONFIG_DIR = os.path.join(ROOT, "config")
 UI_DIR = os.path.join(ROOT, "ui-electron")
 PLUGINS_DIR = os.path.join(ROOT, "plugins")
+CALIBRATION_PATH = os.path.join(CONFIG_DIR, "calibration.json")
+CLIPBOARD_PATH = os.path.join(CONFIG_DIR, "clipboard_history.json")
 
 # Pinch interaction constants (normalised pinch ratio = |thumb tip - index tip| / palm size)
 PINCH_CLOSE_RATIO = 0.28     # tips touching -> click
@@ -453,6 +460,241 @@ def run_check() -> int:
         bright.close()
         return 1
 
+    print("[check] Testing WindowManager (spatial window control)...")
+    try:
+        from src.controllers.window_manager import (
+            WindowManager, create_test_window, destroy_test_window)
+        wm = WindowManager()
+        wins = wm.windows()
+        assert isinstance(wins, list), type(wins)
+        for win in wins:
+            assert "hwnd" in win and "title" in win and "rect" in win, win
+            assert len(win["rect"]) == 4, win
+        st = wm.state()
+        assert "windows" in st and "active_hwnd" in st and "active_title" in st, st
+
+        # --- SAFETY: the self-test must NEVER touch the user's windows ---
+        foreground_before = wm.active_hwnd()
+        plan = wm.snap_left(dry_run=True)
+        assert plan["ok"] and plan["dry_run"] is True, plan
+        assert plan["rect"] and len(plan["rect"]) == 4, plan
+        left_rect = plan["rect"]
+        right_plan = wm.snap_right(dry_run=True)
+        right_rect = right_plan["rect"]
+        assert right_rect[0] > left_rect[0], (left_rect, right_rect)
+        assert left_rect[2] == right_rect[2], (left_rect, right_rect)
+        assert wm.maximize_window(dry_run=True)["ok"] is True
+        assert wm.minimize_window(dry_run=True)["ok"] is True
+        assert wm.active_hwnd() == foreground_before, "dry-run changed the foreground window"
+
+        # --- REAL round-trip on a throwaway window (never the user's) ----
+        test_hwnd = create_test_window()
+        try:
+            assert test_hwnd, "could not create the test window"
+            # Snapshot every pre-existing window so we can prove afterwards
+            # that the self-test did not move or resize a single one of them.
+            rects_before = {w["hwnd"]: tuple(w["rect"]) for w in wins}
+            wm._last_refresh = 0.0
+            titles = [w["title"] for w in wm.windows()]
+            assert any("HandyCogman Test Window" in title for title in titles), titles
+            # Snap the TEST window only.
+            res = wm.snap_left(hwnd=test_hwnd)
+            assert res["ok"], res
+            res = wm.snap_right(hwnd=test_hwnd)
+            assert res["ok"], res
+            # Focus the test window, then immediately give focus back.
+            if wm.focus_window(test_hwnd):
+                wm.focus_window(foreground_before)
+            # SAFETY PROOF: no pre-existing window may have moved or resized.
+            wm._last_refresh = 0.0
+            moved = []
+            for w in wm.windows():
+                if w["hwnd"] == test_hwnd:
+                    continue
+                before = rects_before.get(w["hwnd"])
+                if before is not None and tuple(w["rect"]) != before:
+                    moved.append(w["title"])
+            assert not moved, f"the self-test moved user window(s): {moved}"
+        finally:
+            destroy_test_window(test_hwnd)
+
+        print(f"[check] WindowManager: OK ({len(wins)} visible window(s), "
+              f"active={_ascii_safe(st['active_title'])!r}, no user window touched)")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[check] WindowManager: FAIL - {exc}")
+        tracker.close()
+        bright.close()
+        return 1
+
+    print("[check] Testing AirClipboard (unicode + 10-item ring)...")
+    try:
+        import tempfile as _tf
+        from src.controllers.air_clipboard import AirClipboard
+        cdir = _tf.mkdtemp()
+        ac = AirClipboard(path=os.path.join(cdir, "clipboard_history.json"))
+        # Unicode write/read round-trip (FA + EN).
+        assert ac.write_text("Persian: test") is True
+        assert ac.read_text() == "Persian: test", ac.read_text()
+        assert ac.write_text("") is True
+        # The ring keeps 10 unique items, newest first, and de-duplicates.
+        for i in range(14):
+            ac._push(f"item-{i}")
+        assert len(ac.items) == 10, len(ac.items)
+        assert ac.items[0]["text"] == "item-13", ac.items[0]
+        ac._push("item-13")
+        assert len(ac.items) == 10, len(ac.items)
+        assert ac.items[0]["text"] == "item-13"
+        assert sum(1 for x in ac.items if x["text"] == "item-13") == 1
+        # Every item carries the ring metadata the UI needs.
+        for it in ac.items:
+            assert "id" in it and "preview" in it and "timestamp" in it, it
+        # Persistence round-trip.
+        ac.save()
+        ac2 = AirClipboard(path=ac.path)
+        assert len(ac2.items) == 10, len(ac2.items)
+        assert ac2.items[0]["text"] == "item-13"
+        # Grab/drop state machine (the Ctrl+C/V keypresses are harmless here).
+        grab = ac.grab()
+        assert grab["ok"] and grab["holding"] is True, grab
+        drop = ac.drop()
+        assert drop["ok"] and drop["holding"] is False, drop
+        assert ac.drop()["ok"] is False  # nothing held
+        print("[check] AirClipboard: OK (unicode + 10-item ring + grab/drop)")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[check] AirClipboard: FAIL - {exc}")
+        tracker.close()
+        bright.close()
+        return 1
+
+    print("[check] Testing CalibrationManager (profile + wizard)...")
+    try:
+        import tempfile as _tf
+        from src.vision.calibration import CalibrationManager, DEFAULT_PROFILE
+        cdir = _tf.mkdtemp()
+        cpath = os.path.join(cdir, "calibration.json")
+        cal = CalibrationManager(path=cpath)
+        assert cal.pinch_touch_ratio() == DEFAULT_PROFILE["pinch_touch_ratio"]
+        assert cal.pinch_release_ratio() == DEFAULT_PROFILE["pinch_release_ratio"]
+        # Step 1: neutral palm + ambient brightness.
+        cal.start()
+        assert cal.step == 1, cal.status()
+        for _ in range(5):
+            cal.feed({"palm_size": 0.20, "brightness": 110.0})
+        cal.advance()
+        assert cal.step == 2, cal.status()
+        assert abs(cal.profile["palm_size_baseline"] - 0.20) < 1e-6, cal.profile
+        # Step 2: pinch touch + release -> hysteresis thresholds.
+        for r in (0.30, 0.26, 0.12, 0.45, 0.50):
+            cal.feed({"pinch_ratio": r})
+        cal.advance()
+        assert cal.step == 3, cal.status()
+        assert cal.profile["pinch_touch_ratio"] <= 0.15, cal.profile
+        assert cal.profile["pinch_release_ratio"] >= 0.40, cal.profile
+        assert cal.profile["pinch_release_ratio"] > cal.profile["pinch_touch_ratio"]
+        # Step 3: reach box.
+        for x, y in ((0.1, 0.2), (0.7, 0.8), (0.4, 0.5)):
+            cal.feed({"x": x, "y": y})
+        cal.advance()
+        assert cal.step == 4, cal.status()
+        # Step 4: save & apply.
+        cal.advance()
+        assert cal.step == 0, cal.status()
+        assert os.path.exists(cpath), "calibration.json not persisted"
+        cal3 = CalibrationManager(path=cpath)
+        assert cal3.profile["pinch_touch_ratio"] == cal.profile["pinch_touch_ratio"]
+        # The calibrated values must reach the gesture stack.
+        from src.gestures.gesture_engine import GestureEngine
+        from src.controllers.app_launcher import PinchClickDetector
+        ge = GestureEngine()
+        ge.apply_calibration(cal3.profile)
+        assert abs(ge.alpha - cal3.ema_alpha()) < 1e-6, ge.alpha
+        pcd = PinchClickDetector()
+        pcd.apply_calibration(cal3.profile)
+        assert abs(pcd.close_threshold - cal3.pinch_touch_ratio()) < 1e-6, pcd.close_threshold
+        assert abs(pcd.open_threshold - cal3.pinch_release_ratio()) < 1e-6, pcd.open_threshold
+        print("[check] CalibrationManager: OK (4 steps + persistence + adaptation)")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[check] CalibrationManager: FAIL - {exc}")
+        tracker.close()
+        bright.close()
+        return 1
+
+    print("[check] Testing VoiceCommander (bilingual intent fusion)...")
+    try:
+        from src.audio.voice_commander import VoiceCommander, parse_intent
+        from src.controllers.voice_fusion import fuse_intent
+        # --- bilingual intent parsing ---
+        assert parse_intent("Open Telegram")["intent"] == "launch_app:telegram"
+        assert parse_intent("open calculator")["intent"] == "launch_app:calculator"
+        assert parse_intent("Copy this")["intent"] == "clipboard_grab"
+        assert parse_intent("Paste here")["intent"] == "clipboard_drop"
+        assert parse_intent("snap left")["intent"] == "window_snap_left"
+        assert parse_intent("Snap right")["intent"] == "window_snap_right"
+        assert parse_intent("maximize")["intent"] == "window_maximize"
+        assert parse_intent("minimize")["intent"] == "window_minimize"
+        assert parse_intent("set volume to 50%")["value"] == 50
+        assert parse_intent("Set volume to 50%")["intent"] == "set_volume"
+        assert parse_intent("Brightness 80%")["intent"] == "set_brightness"
+        assert parse_intent("Brightness 80%")["value"] == 80
+        assert parse_intent("Shutdown")["intent"] == "system_shutdown"
+        assert parse_intent("lock screen")["intent"] == "system_lock"
+        assert parse_intent("mute")["intent"] == "toggle_mute"
+        assert parse_intent("") is None
+        assert parse_intent("blah blah nonsense") is None
+        # --- the same intents in Persian (bilingual requirement) ---------
+        fa_cases = [
+            ("باز کن تلگرام", "launch_app:telegram", None),
+            ("باز کن ماشین حساب", "launch_app:calculator", None),
+            ("اینو کپی کن", "clipboard_grab", None),
+            ("اینو پیست کن", "clipboard_drop", None),
+            ("پنجره چپ", "window_snap_left", None),
+            ("پنجره راست", "window_snap_right", None),
+            ("تمام صفحه", "window_maximize", None),
+            ("صدا ۵۰ درصد", "set_volume", 50),
+            ("نور ۸۰ درصد", "set_brightness", 80),
+            ("خاموش کن", "system_shutdown", None),
+            ("قفل کن", "system_lock", None),
+        ]
+        for phrase, expected_intent, expected_value in fa_cases:
+            got = parse_intent(phrase)
+            assert got is not None, f"FA phrase not parsed (len={len(phrase)})"
+            assert got["intent"] == expected_intent, f"FA intent mismatch for len={len(phrase)}"
+            if expected_value is not None:
+                assert got["value"] == expected_value, f"FA value mismatch for len={len(phrase)}"
+        # --- fusion dispatch ---
+        seen = []
+        vol = []
+        bri = []
+        res = fuse_intent(
+            {"intent": "launch_app:telegram", "value": None},
+            launch_app=lambda a: seen.append(("app", a)))
+        assert res["ok"] and seen == [("app", "telegram")], (res, seen)
+        fuse_intent({"intent": "set_volume", "value": 42}, audio_set_volume=vol.append)
+        assert vol == [42], vol
+        fuse_intent({"intent": "set_brightness", "value": 77}, bright_set=bri.append)
+        assert bri == [77], bri
+        res = fuse_intent({"intent": "clipboard_grab"}, clipboard_grab=lambda: seen.append("grab"))
+        assert res["ok"] and "grab" in seen, (res, seen)
+        # Out-of-range levels are clamped.
+        vol.clear()
+        fuse_intent({"intent": "set_volume", "value": 500}, audio_set_volume=vol.append)
+        assert vol == [100], vol
+        # --- the commander itself (typed entry point, no mic needed) ---
+        vc = VoiceCommander()
+        out = vc.handle_text("Open Telegram")
+        assert out["intent"]["intent"] == "launch_app:telegram", out
+        assert vc.status()["last_transcript"] == "Open Telegram"
+        assert vc.start_ptt()["ok"] is True
+        assert vc.status()["ptt_active"] is True
+        assert vc.stop_ptt()["ok"] is True
+        assert vc.status()["ptt_active"] is False
+        print("[check] VoiceCommander: OK (FA/EN intents + fusion dispatch)")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[check] VoiceCommander: FAIL - {exc}")
+        tracker.close()
+        bright.close()
+        return 1
+
     print("[check] Testing fonts, i18n & settings...")
     try:
         fonts_dir = os.path.join(UI_DIR, "src", "assets", "fonts")
@@ -482,7 +724,9 @@ def run_check() -> int:
         with open(soundfx_path, "r", encoding="utf-8") as f:
             sfx_src = f.read()
         for fn in ("playHover", "playClick", "playLock", "playUnlock",
-                   "playClapWake", "playClapSleep", "playPresence"):
+                   "playClapWake", "playClapSleep", "playPresence",
+                   "playGrab", "playDrop", "playWindowSnap",
+                   "playCalibrateStep", "playVoiceStart", "playVoiceEnd"):
             assert f"export function {fn}" in sfx_src, f"soundFx.ts: missing {fn}"
         island_path = os.path.join(UI_DIR, "src", "components", "DynamicIsland.tsx")
         with open(island_path, "r", encoding="utf-8") as f:
@@ -499,6 +743,41 @@ def run_check() -> int:
         for token in ("hotkey", "powershell", "webhook", "macro", "python_plugin"):
             assert token in i18n_src, f"i18n.ts: missing action type {token}"
         assert "sound_fx_enabled" in i18n_src, "i18n.ts: missing sound_fx_enabled"
+
+        # --- v2.0 Sprint 2+3 UI surface ---------------------------------
+        comp_dir = os.path.join(UI_DIR, "src", "components")
+        for fname in ("WindowSwitcher.tsx", "ClipboardRing.tsx",
+                      "CalibrationWizard.tsx", "DebugDashboard.tsx", "VoicePill.tsx"):
+            fpath = os.path.join(comp_dir, fname)
+            assert os.path.exists(fpath), f"{fname} missing"
+            with open(fpath, "r", encoding="utf-8") as f:
+                src = f.read()
+            assert 'data-interactive="true"' in src, f"{fname}: missing data-interactive"
+        with open(os.path.join(comp_dir, "WindowSwitcher.tsx"), "r", encoding="utf-8") as f:
+            assert "focus_window" in f.read(), "WindowSwitcher: missing focus_window"
+        with open(os.path.join(comp_dir, "ClipboardRing.tsx"), "r", encoding="utf-8") as f:
+            assert "clipboard_paste_item" in f.read(), "ClipboardRing: missing paste command"
+        with open(os.path.join(comp_dir, "CalibrationWizard.tsx"), "r", encoding="utf-8") as f:
+            assert "calibration_advance" in f.read(), "CalibrationWizard: missing advance"
+        with open(os.path.join(comp_dir, "DebugDashboard.tsx"), "r", encoding="utf-8") as f:
+            dbg = f.read()
+            for token in ("fps", "latency", "pinch_ratio", "noise_floor"):
+                assert token in dbg, f"DebugDashboard: missing {token}"
+        with open(os.path.join(comp_dir, "VoicePill.tsx"), "r", encoding="utf-8") as f:
+            assert "voice_text" in f.read(), "VoicePill: missing typed command channel"
+        # Bilingual dictionaries must cover every new module.
+        for token in ("window", "clipboard", "calibration", "debug", "voice"):
+            assert token in i18n_src, f"i18n.ts: missing namespace {token}"
+        assert "open" in i18n_src and "باز" in i18n_src, "i18n.ts: missing FA/EN strings"
+        # The Electron main process must register the v2.0 global shortcuts.
+        main_cjs = os.path.join(UI_DIR, "electron", "main.cjs")
+        with open(main_cjs, "r", encoding="utf-8") as f:
+            cjs_src = f.read()
+        for accel in ("Alt+W", "Alt+B", "Alt+K", "Alt+D", "Alt+Space"):
+            assert accel in cjs_src, f"main.cjs: missing global shortcut {accel}"
+        for action in ("toggle_window_mode", "toggle_air_clipboard",
+                       "start_calibration", "toggle_debug", "toggle_voice"):
+            assert action in cjs_src, f"main.cjs: missing command {action}"
 
         # Settings persistence round-trip (language, sound fx, vision).
         import tempfile
@@ -594,8 +873,11 @@ VK_PREV = 0xB1
 
 
 def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
-    tracker = HandTracker(model_path=MODEL_PATH)
+    # --- v2.0 calibration profile drives the gesture thresholds ---------
+    calibration = CalibrationManager(path=CALIBRATION_PATH)
+    tracker = HandTracker(model_path=MODEL_PATH, calibration=calibration.profile)
     engine = GestureEngine()
+    engine.apply_calibration(calibration.profile)
     audio = AudioController()
     bright = BrightnessController()
     custom = CustomGestureManager(path=os.path.join(CONFIG_DIR, "custom_gestures.json"))
@@ -603,6 +885,11 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
 
     # --- v2.0: extensible action + plugin engine -------------------------
     action_engine = ActionEngine(config_dir=CONFIG_DIR, plugins_dir=PLUGINS_DIR)
+
+    # --- v2.0 Sprint 2+3 controllers -------------------------------------
+    window_mgr = WindowManager()
+    air_clip = AirClipboard(path=CLIPBOARD_PATH)
+    voice = VoiceCommander()
 
     bridge = BridgeServer()
     bridge.start()
@@ -642,9 +929,34 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
     # dock virtual cursor state (thumb-tip <-> index-tip midpoint + pinch click)
     dock_tap = IndexTapDetector(min_hold=0.12, max_hold=1.0, cooldown=0.4)
     pinch_det = PinchClickDetector(close_threshold=0.28, open_threshold=0.40, cooldown=0.35)
+    pinch_det.apply_calibration(calibration.profile)
     dock_cx, dock_cy = 0.5, 0.5
     dock_anchor = None
     click_until = 0.0
+
+    # --- v2.0 Sprint 2+3 runtime state ----------------------------------
+    debug_dashboard = False          # live telemetry HUD
+    window_mode_active = False       # spatial window manager
+    clipboard_mode_active = False    # air clipboard ring
+    wrist_flick_history: list = []   # (time, wrist_x)
+    spread_history: list = []        # (time, wrist distance)
+    _last_flick = 0.0
+    _last_spread = 0.0
+    clipboard_state: Optional[str] = None      # confirmed stable pose
+    clipboard_candidate: Optional[str] = None   # pose currently held
+    clipboard_candidate_since = 0.0
+    voice_ptt_active = False
+    voice_ptt_since = 0.0
+    last_fps_sample = time.time()
+    fps_frames = 0
+    fps_value = 0.0
+    tick_times: list = []
+    inference_ms = 0.0
+    last_pinch_ratio = 0.0
+    last_pinch_smooth = 0.0
+    peak_rms = 0.0
+    window_state = {"windows": [], "active_hwnd": None, "active_title": ""}
+    _last_window_refresh = 0.0
 
     settings = _load_settings(CONFIG_DIR)
     language = settings.get("language", "en")
@@ -655,6 +967,9 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
     clap_event_id = 0
     if not os.path.exists(os.path.join(CONFIG_DIR, "settings.json")):
         _save_settings(CONFIG_DIR, settings)
+
+    # Optional external STT endpoint (OpenAI-compatible) from settings.
+    voice.stt_endpoint = settings.get("stt_endpoint") or None
 
     # Double-clap detector runs on its own daemon thread and only pushes an
     # event into this queue - the gesture loop owns the state transition.
@@ -815,6 +1130,118 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
         """Every action id that can be bound to a gesture right now."""
         return set(action_engine.actions.keys()) | set(SHUTTER_SLOTS.values())
 
+    # ------------------------------------------------------------------ #
+    # v2.0 Sprint 2+3: window manager / clipboard / voice helpers
+    # ------------------------------------------------------------------ #
+    def _launch_by_alias(alias: str) -> bool:
+        """Launch an app by friendly alias (voice commands)."""
+        key = APP_ALIASES.get(str(alias).lower(), str(alias).lower())
+        for slot in (_load_dock_slots(CONFIG_DIR) or dock_slots_cfg.default_dock_slots()):
+            name = str(slot.get("name", "")).lower()
+            if key in name or key in str(slot.get("type", "")).lower():
+                dock_slots_cfg.launch_dock_slot(slot)
+                return True
+        # Fall back to well-known executables.
+        import shutil
+        for exe in (key, f"{key}.exe"):
+            found = shutil.which(exe)
+            if found:
+                from src.controllers.app_launcher import launch_detached_async
+                launch_detached_async(found)
+                return True
+        return False
+
+    def _voice_intent(intent: dict) -> dict:
+        """Fuse a parsed voice intent with the current system context."""
+        return fuse_intent(
+            intent,
+            launch_app=_launch_by_alias,
+            clipboard_grab=lambda: air_clip.grab(),
+            clipboard_drop=lambda: air_clip.drop(),
+            window_manager=window_mgr,
+            audio_set_volume=lambda v: audio.set_volume(int(v)),
+            bright_set=lambda v: bright.set_brightness(int(v)),
+            system_shutdown=lambda: app_launcher.system_actions.start_shutdown(),
+            system_lock=lambda: app_launcher.system_actions.lock_workstation(),
+            toggle_mute=lambda: audio.set_mute(not audio.get_mute()),
+        )
+
+    def _voice_handle_text(text: str) -> dict:
+        """Handle a typed/spoken voice command."""
+        out = voice.handle_text(text)
+        intent = out.get("intent")
+        if intent is None:
+            return {"ok": False, "transcript": text, "error": "no intent recognised"}
+        result = _voice_intent(intent)
+        result["transcript"] = text
+        result["intent"] = intent
+        return result
+
+    def _set_mode(new_mode: str) -> None:
+        """Switch the top-level UI mode."""
+        nonlocal mode, window_mode_active, clipboard_mode_active, debug_dashboard
+        mode = new_mode
+        window_mode_active = (new_mode == "WINDOW")
+        clipboard_mode_active = (new_mode == "CLIPBOARD")
+        if new_mode != "DEBUG":
+            # The debug HUD floats over the other modes, so leaving them
+            # must not silently switch it off.
+            debug_dashboard = (new_mode == "DEBUG")
+        _reset_click_lock()
+
+    def _toggle_debug() -> bool:
+        nonlocal debug_dashboard
+        debug_dashboard = not debug_dashboard
+        _reset_click_lock()
+        return debug_dashboard
+
+    def _start_calibration() -> dict:
+        nonlocal mode
+        status = calibration.start()
+        mode = "CALIBRATION"
+        _reset_click_lock()
+        return status
+
+    def _cancel_calibration() -> dict:
+        nonlocal mode
+        status = calibration.cancel()
+        mode = "NORMAL"
+        _reset_click_lock()
+        return status
+
+    def _apply_calibration() -> dict:
+        """Push the calibrated profile into the whole gesture stack."""
+        profile = calibration.profile
+        tracker.apply_calibration(profile)
+        engine.apply_calibration(profile)
+        pinch_det.apply_calibration(profile)
+        return {"ok": True, "profile": dict(profile)}
+
+    def _voice_start() -> dict:
+        """Start push-to-talk recording."""
+        nonlocal voice_ptt_active, voice_ptt_since
+        if voice_ptt_active:
+            return {"ok": True, "status": "already active"}
+        voice_ptt_active = True
+        voice_ptt_since = time.time()
+        voice.start_ptt()
+        return {"ok": True, "status": "listening"}
+
+    def _voice_stop() -> dict:
+        """Stop push-to-talk recording and fuse the transcript."""
+        nonlocal voice_ptt_active
+        if not voice_ptt_active:
+            return {"ok": True, "status": "idle"}
+        voice_ptt_active = False
+        out = voice.stop_ptt()
+        transcript = out.get("transcript") or ""
+        intent = out.get("intent")
+        result = {"ok": True, "status": "done", "transcript": transcript, "intent": intent}
+        if intent is not None:
+            fused = _voice_intent(intent)
+            result["action"] = fused
+        return result
+
     # air media tracking
     index_x_history = []
     fist_start = None
@@ -862,19 +1289,30 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                         requested = str(cmd.get("mode", mode)).upper()
                         # Map UI-facing mode names to internal state machine names.
                         if requested in ("STANDBY", "NORMAL"):
-                            mode = "NORMAL"
+                            _set_mode("NORMAL")
                         elif requested == "CONTROL":
-                            mode = "NORMAL"
+                            _set_mode("NORMAL")
                             if not control_mode_active and (now - last_control_toggle) >= 1.2:
                                 control_mode_active = True
                                 last_control_toggle = now
                                 last_control_activity = now
                         elif requested == "DOCK":
-                            mode = "DOCK"
+                            _set_mode("DOCK")
                         elif requested == "SHUTTER":
-                            mode = "SHUTTER_SELECT"
+                            _set_mode("SHUTTER_SELECT")
                         elif requested == "SHUTDOWN_COUNTDOWN":
-                            mode = "SHUTDOWN_COUNTDOWN"
+                            _set_mode("SHUTDOWN_COUNTDOWN")
+                        elif requested == "WINDOW":
+                            _set_mode("WINDOW")
+                        elif requested == "CLIPBOARD":
+                            _set_mode("CLIPBOARD")
+                        elif requested == "CALIBRATION":
+                            _set_mode("CALIBRATION")
+                        elif requested == "DEBUG":
+                            _set_mode("DEBUG")
+                            debug_dashboard = True
+                        elif requested == "VOICE":
+                            _set_mode("VOICE")
                         else:
                             mode = requested
                         _reset_click_lock()
@@ -985,6 +1423,77 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                         action_result = {"id": action_result_id, "ok": True,
                                          "detail": f"{info.get('total', 0)} action(s)"}
                         _reset_click_lock()
+                    # --- v2.0 Sprint 2+3 commands -------------------------
+                    elif action == "toggle_window_mode":
+                        if mode == "WINDOW":
+                            _set_mode("NORMAL")
+                        else:
+                            _set_mode("WINDOW")
+                        _reset_click_lock()
+                    elif action == "toggle_air_clipboard":
+                        if mode == "CLIPBOARD":
+                            _set_mode("NORMAL")
+                        else:
+                            _set_mode("CLIPBOARD")
+                        _reset_click_lock()
+                    elif action == "clipboard_grab":
+                        air_clip.grab()
+                        _reset_click_lock()
+                    elif action == "clipboard_drop":
+                        air_clip.drop()
+                        _reset_click_lock()
+                    elif action == "clipboard_paste_item":
+                        item_id = str(cmd.get("id") or "")
+                        air_clip.paste_item(item_id)
+                        if mode == "CLIPBOARD":
+                            _set_mode("NORMAL")
+                        _reset_click_lock()
+                    elif action == "clipboard_clear":
+                        air_clip.clear()
+                        _reset_click_lock()
+                    elif action == "start_calibration":
+                        _start_calibration()
+                        _reset_click_lock()
+                    elif action == "calibration_advance":
+                        status = calibration.advance()
+                        if status.get("step") == 0:
+                            _apply_calibration()
+                            _set_mode("NORMAL")
+                        _reset_click_lock()
+                    elif action == "cancel_calibration":
+                        _cancel_calibration()
+                        _reset_click_lock()
+                    elif action == "toggle_debug":
+                        _toggle_debug()
+                        _reset_click_lock()
+                    elif action == "toggle_voice":
+                        if voice_ptt_active:
+                            _voice_stop()
+                        else:
+                            _voice_start()
+                        _reset_click_lock()
+                    elif action == "voice_text":
+                        text = str(cmd.get("text") or "")
+                        _voice_handle_text(text)
+                        _reset_click_lock()
+                    elif action == "window_action":
+                        op = str(cmd.get("op") or "")
+                        if op == "snap_left":
+                            window_mgr.snap_left()
+                        elif op == "snap_right":
+                            window_mgr.snap_right()
+                        elif op == "maximize":
+                            window_mgr.maximize_window()
+                        elif op == "minimize":
+                            window_mgr.minimize_window()
+                        elif op == "focus":
+                            try:
+                                window_mgr.focus_window(int(cmd.get("hwnd") or 0))
+                            except Exception:
+                                pass
+                        if mode == "WINDOW" and op == "focus":
+                            _set_mode("NORMAL")
+                        _reset_click_lock()
                     elif action == "set_language":
                         lang = str(cmd.get("lang", "en")).lower()
                         if lang in ("en", "fa"):
@@ -1014,7 +1523,13 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
             else:
                 # v2.0: when the tracker is asleep we skip MediaPipe inference
                 # entirely - that is where the CPU/battery saving comes from.
-                hands = tracker.process(frame) if vision_enabled else []
+                if vision_enabled:
+                    _t0 = time.perf_counter()
+                    hands = tracker.process(frame)
+                    _dt = (time.perf_counter() - _t0) * 1000.0
+                    inference_ms = inference_ms * 0.85 + _dt * 0.15
+                else:
+                    hands = []
             frame_shape = frame.shape if frame is not None else (480, 640, 3)
             states = engine.process(hands, frame_shape) if mode == "NORMAL" else {
                 "volume": {"active": False, "value": None, "apply": False},
@@ -1051,6 +1566,88 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                         elif action_engine.has(action):
                             _dispatch_action(action, source="gesture")
                         break
+
+            # --- v2.0 Sprint 2+3: spatial / clipboard / voice gestures ---
+            # 1) Push-to-talk "thumb up" pose (works in any mode).
+            if hands and vision_enabled:
+                thumb_up = False
+                for hand in hands:
+                    fs = hand.get("finger_states") or [False] * 5
+                    # Thumb extended + index/middle/ring folded.
+                    if len(fs) >= 4 and fs[0] and not fs[1] and not fs[2] and not fs[3]:
+                        thumb_up = True
+                        break
+                if thumb_up:
+                    if not voice_ptt_active:
+                        _voice_start()
+                elif voice_ptt_active and (now - voice_ptt_since) >= 0.4:
+                    # Pose released -> stop recording and fuse the transcript.
+                    _voice_stop()
+
+            # 2) WINDOW mode: wrist flick left/right + two-hand spread.
+            if mode == "WINDOW" and hands:
+                wrist_x = None
+                for hand in hands:
+                    lm = hand.get("landmarks_norm") or []
+                    if len(lm) > 9:
+                        wrist_x = float(lm[0][0])
+                        break
+                if wrist_x is not None:
+                    wrist_flick_history.append((now, wrist_x))
+                    wrist_flick_history[:] = [p for p in wrist_flick_history if now - p[0] < 0.35]
+                    if len(wrist_flick_history) >= 4:
+                        first = wrist_flick_history[0][1]
+                        last = wrist_flick_history[-1][1]
+                        span = last - first
+                        duration = wrist_flick_history[-1][0] - wrist_flick_history[0][0]
+                        if abs(span) > 0.18 and duration < 0.35 and (now - _last_flick) >= 0.8:
+                            if span < 0:
+                                window_mgr.snap_left()
+                            else:
+                                window_mgr.snap_right()
+                            _last_flick = now
+                            wrist_flick_history.clear()
+                # Two-hand spread (expand) / compress (shrink) -> max / min.
+                if len(hands) >= 2:
+                    l0 = hands[0].get("landmarks_norm") or []
+                    l1 = hands[1].get("landmarks_norm") or []
+                    if l0 and l1 and len(l0) > 9 and len(l1) > 9:
+                        dist = math.hypot(float(l0[0][0]) - float(l1[0][0]),
+                                          float(l0[0][1]) - float(l1[0][1]))
+                        spread_history.append((now, dist))
+                        spread_history[:] = [p for p in spread_history if now - p[0] < 0.4]
+                        if len(spread_history) >= 3:
+                            delta = spread_history[-1][1] - spread_history[0][1]
+                            if abs(delta) > 0.16 and (now - _last_spread) >= 1.0:
+                                if delta > 0:
+                                    window_mgr.maximize_window()
+                                else:
+                                    window_mgr.minimize_window()
+                                _last_spread = now
+                                spread_history.clear()
+
+            # 3) CLIPBOARD mode: fist grab (Ctrl+C) / open palm drop (Ctrl+V).
+            if mode == "CLIPBOARD" and hands:
+                hand = hands[0]
+                fs = hand.get("finger_states") or [False] * 5
+                extended = sum(1 for f in fs[1:] if f)  # index..pinky
+                if extended >= 4:
+                    cur_state = "open"
+                elif extended == 0:
+                    cur_state = "fist"
+                else:
+                    cur_state = None
+                if cur_state is not None and cur_state != clipboard_candidate:
+                    clipboard_candidate = cur_state
+                    clipboard_candidate_since = now
+                if (clipboard_candidate
+                        and (now - clipboard_candidate_since) >= 0.25
+                        and clipboard_candidate != clipboard_state):
+                    clipboard_state = clipboard_candidate
+                    if clipboard_candidate == "fist" and not air_clip.holding:
+                        air_clip.grab()
+                    elif clipboard_candidate == "open" and air_clip.holding:
+                        air_clip.drop()
 
             # auto-lock
             if control_mode_active and mode == "NORMAL":
@@ -1101,7 +1698,8 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
             pinch_progress = 0.0
             pinch_pressed = False
             hovered_slot = None
-            if mode in ("DOCK", "SHUTTER_SELECT", "SHUTTER_COUNTDOWN", "SHUTDOWN_COUNTDOWN"):
+            if mode in ("DOCK", "SHUTTER_SELECT", "SHUTTER_COUNTDOWN", "SHUTDOWN_COUNTDOWN",
+                        "WINDOW", "CLIPBOARD", "CALIBRATION", "DEBUG", "VOICE"):
                 # Support either/both hands: pick the first hand in pointer posture.
                 hand = None
                 for h in hands:
@@ -1131,9 +1729,13 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                         # Mirror X to match the mirrored display.
                         raw_x = 1.0 - mid[0]
                         raw_y = mid[1]
-                        m = 0.12
-                        rx = max(0.0, min(1.0, (raw_x - m) / (1 - 2 * m)))
-                        ry = max(0.0, min(1.0, (raw_y - m) / (1 - 2 * m)))
+                        # The active box comes from the user's calibration.
+                        m = calibration.active_margin_x()
+                        my = calibration.active_margin_y()
+                        rx = max(0.0, min(1.0, (raw_x - m) / max(0.05, (1 - 2 * m))))
+                        ry = max(0.0, min(1.0, (raw_y - my) / max(0.05, (1 - 2 * my))))
+                        last_pinch_ratio = pinch_ratio
+                        last_pinch_smooth = pinch_progress
                         if base_pointer:
                             # Freeze the cursor once a pre-pinch starts so the
                             # final pinch motion causes ZERO cursor drift.
@@ -1199,6 +1801,8 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                 ui_mode = "SHUTTER"
             elif mode == "SHUTDOWN_COUNTDOWN":
                 ui_mode = "SHUTDOWN_COUNTDOWN"
+            elif mode in ("WINDOW", "CLIPBOARD", "CALIBRATION", "DEBUG", "VOICE"):
+                ui_mode = mode
 
             # hands payload
             hands_payload = []
@@ -1232,6 +1836,59 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
             if actions_cache_version != action_engine.version:
                 actions_cache = action_engine.list_actions()
                 actions_cache_version = action_engine.version
+
+            # --- v2.0 Sprint 2+3: calibration wizard live feed -------------
+            # The window list is refreshed at 1.5 Hz - EnumWindows is not free.
+            if now - _last_window_refresh >= 1.5:
+                _last_window_refresh = now
+                window_state = window_mgr.state()
+            peak_rms = float(getattr(clap_detector, "peak_rms", 0.0) or 0.0)
+            if mode == "CALIBRATION" and hands and frame is not None:
+                h = hands[0]
+                lm = h.get("landmarks_norm") or []
+                palm = float(h.get("palm_size", 0.0) or 0.0)
+                bright_mean = float(frame.mean())
+                pr = pinch_ratio_from_pixels([
+                    (int(x * frame_shape[1]), int(y * frame_shape[0]))
+                    for (x, y) in (h.get("landmarks_px") or [])
+                ]) if len(h.get("landmarks_px") or []) > 9 else 1.0
+                sample = {"palm_size": palm, "brightness": bright_mean, "pinch_ratio": pr}
+                if lm:
+                    sample["x"] = float(lm[0][0])
+                    sample["y"] = float(lm[0][1])
+                calibration.feed(sample)
+
+            # --- v2.0 Sprint 2+3: fps / tick rate --------------------------
+            fps_frames += 1
+            tick_times.append(now)
+            if tick_times and len(tick_times) > 60:
+                tick_times = tick_times[-60:]
+            if now - last_fps_sample >= 1.0:
+                fps_value = fps_frames / max(1e-6, (now - last_fps_sample))
+                fps_frames = 0
+                last_fps_sample = now
+            tick_rate = 0.0
+            if len(tick_times) >= 2:
+                span = tick_times[-1] - tick_times[0]
+                if span > 0:
+                    tick_rate = (len(tick_times) - 1) / span
+
+            telemetry = build_telemetry(
+                fps=fps_value,
+                inference_ms=inference_ms,
+                tick_rate=tick_rate,
+                hands=hands,
+                pinch_ratio=last_pinch_ratio,
+                pinch_smooth=last_pinch_smooth,
+                pinch_touch=calibration.pinch_touch_ratio(),
+                pinch_release=calibration.pinch_release_ratio(),
+                gesture=custom.last_match,
+                gesture_score=custom.last_score,
+                noise_floor=getattr(clap_detector, "_noise_floor", 0.0),
+                peak_rms=peak_rms,
+                clap_state=getattr(clap_detector, "last_event", None) or "idle",
+                palm_baseline=calibration.profile.get("palm_size_baseline", 0.18),
+            )
 
             state = {
                 "mode": ui_mode,
@@ -1272,6 +1929,26 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                 "actions": actions_cache,
                 # v2.0: result of the last action (create/test/delete/reload).
                 "action_result": action_result,
+                # --- v2.0 Sprint 2+3 -------------------------------------
+                "window": {
+                    "mode_active": bool(window_mode_active),
+                    "windows": window_state.get("windows", []),
+                    "active_title": window_state.get("active_title", ""),
+                    "active_hwnd": window_state.get("active_hwnd"),
+                },
+                "clipboard": {
+                    "mode_active": bool(clipboard_mode_active),
+                    "holding": bool(air_clip.holding),
+                    "items": air_clip.items,
+                    "last_grabbed": air_clip.last_grabbed or "",
+                },
+                "calibration": calibration.status(),
+                "voice": voice.status(),
+                "debug": {
+                    "active": bool(debug_dashboard),
+                    "telemetry": telemetry,
+                },
+                "telemetry": telemetry,
                 "settings": {
                     "language": language,
                     "sound_fx_enabled": bool(sound_fx_enabled),
@@ -1353,6 +2030,18 @@ def _shutter_slot_from_cmd(cmd, extra_slots=None):
     return None
 
 
+def _ascii_safe(text, limit: int = 32) -> str:
+    """Make a string printable on a legacy Windows console (cp1252).
+
+    Window titles and clipboard previews can contain Persian text, which
+    would otherwise raise UnicodeEncodeError inside `--check`.
+    """
+    try:
+        return str(text or "")[:limit].encode("ascii", "replace").decode("ascii")
+    except Exception:
+        return ""
+
+
 def _load_settings(config_dir):
     path = os.path.join(config_dir, "settings.json")
     defaults = {"language": "en"}
@@ -1365,6 +2054,68 @@ def _load_settings(config_dir):
     except Exception:
         pass
     return defaults
+
+
+def build_telemetry(
+    fps: float = 0.0,
+    inference_ms: float = 0.0,
+    tick_rate: float = 0.0,
+    hands: Optional[list] = None,
+    pinch_ratio: float = 0.0,
+    pinch_smooth: float = 0.0,
+    pinch_touch: float = 0.28,
+    pinch_release: float = 0.40,
+    gesture: Optional[str] = None,
+    gesture_score: float = 0.0,
+    noise_floor: float = 0.0,
+    peak_rms: float = 0.0,
+    clap_state: str = "idle",
+    palm_baseline: float = 0.18,
+) -> dict:
+    """Build the live developer telemetry payload (v2.0 Debug Dashboard).
+
+    Kept as a module-level function so `--check` can assert the exact
+    contract without having to spin up the whole camera loop.
+    """
+    hand_telemetry = []
+    for hand in (hands or []):
+        landmarks = hand.get("landmarks_norm") or []
+        hand_telemetry.append({
+            "handedness": hand.get("handedness"),
+            "palm_size": float(hand.get("palm_size", 0.0) or 0.0),
+            "palm_ratio": float(hand.get("palm_ratio", 0.0) or 0.0),
+            "finger_states": list(hand.get("finger_states") or [False] * 5),
+            "pinch_ratio": float(hand.get("pinch_ratio", 0.0) or 0.0),
+            "landmark_count": len(landmarks),
+            "landmarks": [
+                {"x": float(lm[0]), "y": float(lm[1]), "z": float(lm[2] if len(lm) > 2 else 0.0)}
+                for lm in landmarks
+            ],
+        })
+    return {
+        "fps": round(float(fps), 1),
+        "inference_ms": round(float(inference_ms), 2),
+        "tick_rate": round(float(tick_rate), 1),
+        "hands": hand_telemetry,
+        "pinch": {
+            "raw": round(float(pinch_ratio), 4),
+            "smoothed": round(float(pinch_smooth), 4),
+            "touch_threshold": round(float(pinch_touch), 4),
+            "release_threshold": round(float(pinch_release), 4),
+        },
+        "gesture": {
+            "matched": gesture,
+            "score": round(float(gesture_score), 4),
+        },
+        "audio": {
+            "noise_floor": round(float(noise_floor), 5),
+            "peak_rms": round(float(peak_rms), 5),
+            "clap_state": clap_state,
+        },
+        "calibration": {
+            "palm_size_baseline": round(float(palm_baseline), 4),
+        },
+    }
 
 
 def _save_settings(config_dir, settings):

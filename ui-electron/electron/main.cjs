@@ -96,6 +96,26 @@ app.whenReady().then(() => {
         click: () => win && win.webContents.send('cmd', { action: 'toggle_vision' }),
       },
       {
+        label: 'Window Manager',
+        click: () => win && win.webContents.send('cmd', { action: 'toggle_window_mode' }),
+      },
+      {
+        label: 'Air Clipboard',
+        click: () => win && win.webContents.send('cmd', { action: 'toggle_air_clipboard' }),
+      },
+      {
+        label: 'Calibration Wizard',
+        click: () => win && win.webContents.send('cmd', { action: 'start_calibration' }),
+      },
+      {
+        label: 'Debug Dashboard',
+        click: () => win && win.webContents.send('cmd', { action: 'toggle_debug' }),
+      },
+      {
+        label: 'Push-to-Talk Voice',
+        click: () => win && win.webContents.send('cmd', { action: 'toggle_voice' }),
+      },
+      {
         label: 'Language',
         submenu: [
           { label: 'English (EN)', click: () => win && win.webContents.send('cmd', { action: 'set_language', lang: 'en' }) },
@@ -117,6 +137,12 @@ app.whenReady().then(() => {
     'Alt+S': { action: 'start_shutter' },
     // v2.0: master tracking toggle (same as a double clap).
     'Alt+C': { action: 'toggle_vision' },
+    // v2.0 Sprint 2+3: spatial / clipboard / calibration / debug / voice.
+    'Alt+W': { action: 'toggle_window_mode' },
+    'Alt+B': { action: 'toggle_air_clipboard' },
+    'Alt+K': { action: 'start_calibration' },
+    'Alt+D': { action: 'toggle_debug' },
+    'Alt+Space': { action: 'toggle_voice' },
   };
   for (const [accel, cmd] of Object.entries(shortcuts)) {
     try {

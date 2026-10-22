@@ -11,11 +11,16 @@ handy-cogman/
     gestures/gesture_engine.py   # Pinch -> 0..100 mapping, EMA smoothing, deadzone, active-state check.
     gestures/custom_gestures.py  # Shutter recorder: scale-invariant features, persistence, matching.
     audio/clap_detector.py       # v2.0: double-clap wake/sleep detector (sounddevice thread + DSP).
+    audio/voice_commander.py     # v2.0: push-to-talk recorder + bilingual (FA/EN) intent parser.
     controllers/system_control.py # AudioController (pycaw), BrightnessController (screen-brightness-control).
     controllers/app_launcher.py   # Index/pinch click detection, launch helpers, system actions.
     controllers/action_engine.py  # v2.0: action catalogue (hotkey/powershell/url/webhook/macro/plugin).
+    controllers/window_manager.py # v2.0: Win32 window enumeration, focus, snap, maximize/minimize.
+    controllers/air_clipboard.py  # v2.0: Unicode clipboard + 10-item rolling history.
+    controllers/voice_fusion.py   # v2.0: voice intent -> system action fusion.
     controllers/dock_slots.py     # Dock slot config (6 slots) + non-blocking launching.
     bridge/ws_server.py         # Async WebSocket bridge (ws://127.0.0.1:8765).
+    vision/calibration.py       # v2.0: personalised calibration profile (config/calibration.json).
   plugins/                      # v2.0 drop-in plugins (*.json / *.py) - auto-discovered.
   ui-electron/                  # Electron + React + Vite + Tailwind + Framer Motion overlay.
   main.py                       # Backend loop, CLI (--check / --diagnose-cam / --backend-only).
@@ -80,6 +85,19 @@ Pinch distance (thumb tip 4 to index tip 8) maps to 0..100 via ratio to frame wi
 - **UI sound FX** (`ui-electron/src/utils/soundFx.ts`): zero-dependency Web Audio API synth - `playHover`, `playClick`, `playLock`, `playUnlock`, `playClapWake`, `playClapSleep`, `playPresence`. Muted via `sound_fx_enabled` in `config/settings.json`.
 - **Hand-presence pulse** (`DynamicIsland.tsx`): rising edge on `hands.length` (0 -> >=1) triggers a radial cyan/emerald ripple + scale pulse + a soft presence tone.
 - The Action Studio (formerly `ShutterStudio.tsx`) is bilingual FA/EN and must keep the `data-id="shutter-cancel"` / `data-id="shutter-lang"` hit-test hooks (asserted by `--check`).
+
+## v2.0 Sprint 2+3 Additions
+- **Spatial Window Manager** (`src/controllers/window_manager.py`): Win32 `EnumWindows` (skips cloaked DWM windows, tool windows and our overlay), `GetForegroundWindow`, `SetWindowPos` snapping to the work-area half, `ShowWindow` max/min, and `focus_window()` with the `AttachThreadInput` + Alt-key focus-lock workaround. ctypes prototypes MUST declare 64-bit `restype`s - the default truncates HWNDs.
+- **WINDOW mode** (`Alt+W`): horizontal wrist flick (>= 0.18 normalised span, < 0.35 s, 0.8 s cooldown) snaps left/right; two-hand wrist-distance spread/compress (> 0.16 delta, 1 s cooldown) maximises/minimises.
+- **Air Clipboard** (`src/controllers/air_clipboard.py`): `CF_UNICODETEXT` read/write via `GlobalAlloc`/`GlobalLock` (64-bit `restype` required). 10-item de-duplicated ring persisted to `config/clipboard_history.json` (git-ignored - it holds private clipboard data).
+- **Clipboard grab/drop FSM**: open palm (>= 4 fingers) held 0.25 s -> `Ctrl+C` + read; fist (0 fingers) held 0.25 s while holding -> `Ctrl+V`.
+- **Calibration** (`src/vision/calibration.py`): 4-step wizard (palm size + ambient brightness -> pinch touch/release hysteresis -> reach box -> save). The profile is applied via `apply_calibration(profile)` on `HandTracker`, `GestureEngine` and `PinchClickDetector`.
+- **Voice** (`src/audio/voice_commander.py` + `src/controllers/voice_fusion.py`): push-to-talk via the thumb-up pose or `Alt+Space`; a deterministic FA/EN regex intent parser + `fuse_intent()` dispatcher. The typed-command box in `VoicePill.tsx` exercises the same path (no mic / no API key needed).
+- **Telemetry**: `build_telemetry()` in `main.py` produces the `telemetry` state field (fps, inference_ms, tick_rate, per-hand landmarks, pinch raw/smoothed + thresholds, matched gesture + score, audio noise floor / peak RMS / clap state). `--check` asserts the exact contract.
+- **New global shortcuts**: `Alt+W`, `Alt+B`, `Alt+K`, `Alt+D`, `Alt+Space` (Electron `globalShortcut`) + matching tray entries.
+- **New WS commands**: `toggle_window_mode`, `toggle_air_clipboard`, `clipboard_grab`, `clipboard_drop`, `clipboard_paste_item`, `clipboard_clear`, `start_calibration`, `calibration_advance`, `cancel_calibration`, `toggle_debug`, `toggle_voice`, `voice_text`, `window_action`.
+- **New SFX**: `playGrab`, `playDrop`, `playWindowSnap`, `playCalibrateStep`, `playVoiceStart`, `playVoiceEnd`.
+- `config/calibration.json` and `config/clipboard_history.json` are RUNTIME files and must stay git-ignored.
 
 ## Mandatory Stage-Commit Rule
 - After completing each major phase/stage, create a clean atomic Git commit before starting the next stage.

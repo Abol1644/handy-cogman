@@ -66,6 +66,7 @@ class HandTracker:
         min_detection_confidence: float = 0.6,
         min_tracking_confidence: float = 0.5,
         min_presence_confidence: float = 0.5,
+        calibration: Optional[dict] = None,
     ) -> None:
         ensure_model(model_path)
         if not os.path.exists(model_path):
@@ -84,6 +85,20 @@ class HandTracker:
         self._landmarker = vision.HandLandmarker.create_from_options(options)
         self._timestamp_ms = 0
         self._last_ts = 0.0
+        # v2.0 calibration: the user's measured palm size is the reference
+        # for "how far is this hand from the camera".
+        self.palm_size_baseline = 0.18
+        if calibration:
+            self.apply_calibration(calibration)
+
+    def apply_calibration(self, profile: dict) -> None:
+        """Adopt the calibrated palm-size baseline (v2.0)."""
+        try:
+            value = float(profile.get("palm_size_baseline", self.palm_size_baseline))
+        except Exception:
+            return
+        if 0.01 <= value <= 1.0:
+            self.palm_size_baseline = value
 
     def process(self, frame_bgr: np.ndarray) -> List[Dict]:
         """Process an unmirrored BGR frame and return a list of hand dicts.
@@ -136,6 +151,12 @@ class HandTracker:
             ndy = norm[THUMB_TIP][1] - norm[INDEX_TIP][1]
             pinch_norm = float(np.hypot(ndx, ndy))
 
+            # Palm size (wrist 0 -> middle MCP 9) in normalized units, plus
+            # the ratio against the calibrated baseline (v2.0).
+            palm_px = float(np.hypot(px[9][0] - px[0][0], px[9][1] - px[0][1]))
+            palm_norm = palm_px / max(1.0, float(w))
+            palm_ratio = palm_norm / max(1e-6, self.palm_size_baseline)
+
             hands.append(
                 {
                     "handedness": label,
@@ -144,6 +165,9 @@ class HandTracker:
                     "finger_states": finger_states,
                     "pinch_distance_px": pinch_px,
                     "pinch_distance_norm": pinch_norm,
+                    "palm_size": palm_norm,
+                    "palm_size_px": palm_px,
+                    "palm_ratio": palm_ratio,
                 }
             )
 

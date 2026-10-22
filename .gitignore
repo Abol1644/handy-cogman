@@ -4,6 +4,10 @@ __pycache__/
 *.pyc
 .env
 
+# Generated at runtime (user data - never commit)
+config/clipboard_history.json
+config/calibration.json
+
 ui-electron/node_modules/
 ui-electron/dist/
 ui-electron/electron-debug.log

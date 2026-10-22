@@ -24,6 +24,12 @@ export type SoundFxName =
   | 'clapWake'
   | 'clapSleep'
   | 'presence'
+  | 'grab'
+  | 'drop'
+  | 'windowSnap'
+  | 'calibrateStep'
+  | 'voiceStart'
+  | 'voiceEnd'
 
 let ctx: AudioContext | null = null
 let master: GainNode | null = null
@@ -219,6 +225,46 @@ export function playPresence(): void {
   tone({ freq: 880, type: 'sine', dur: 0.09, gain: 0.012, delay: 0.02, attack: 0.01 })
 }
 
+/** Air Clipboard grab - a magnetically "sucking" the text off the screen. */
+export function playGrab(): void {
+  tone({ freq: 320, freqEnd: 880, type: 'triangle', dur: 0.11, gain: 0.05, attack: 0.004 })
+  tone({ freq: 1760, type: 'sine', dur: 0.05, gain: 0.02, delay: 0.09 })
+  noiseBurst(0.05, 0.014, 2600, 0.0)
+}
+
+/** Air Clipboard drop - the text is released back into the window. */
+export function playDrop(): void {
+  tone({ freq: 880, freqEnd: 320, type: 'triangle', dur: 0.13, gain: 0.05, attack: 0.004 })
+  tone({ freq: 1320, type: 'sine', dur: 0.06, gain: 0.016, delay: 0.005 })
+  noiseBurst(0.06, 0.012, 1800, 0.01)
+}
+
+/** Spatial window snap - a crisp metallic "clack" with a glassy tail. */
+export function playWindowSnap(): void {
+  tone({ freq: 1400, freqEnd: 700, type: 'square', dur: 0.05, gain: 0.028 })
+  tone({ freq: 2200, type: 'sine', dur: 0.07, gain: 0.018, delay: 0.03 })
+  noiseBurst(0.045, 0.022, 4200)
+}
+
+/** Calibration wizard - a friendly ascending tick per completed step. */
+export function playCalibrateStep(): void {
+  tone({ freq: 660, type: 'sine', dur: 0.08, gain: 0.038 })
+  tone({ freq: 990, type: 'sine', dur: 0.11, gain: 0.03, delay: 0.075 })
+  tone({ freq: 1320, type: 'sine', dur: 0.09, gain: 0.016, delay: 0.15 })
+}
+
+/** Push-to-talk engaged - the mic opens with a soft inhale. */
+export function playVoiceStart(): void {
+  tone({ freq: 330, freqEnd: 660, type: 'sine', dur: 0.16, gain: 0.04, attack: 0.02 })
+  noiseBurst(0.14, 0.008, 1600, 0.02)
+}
+
+/** Push-to-talk released - a gentle descending "sent" chime. */
+export function playVoiceEnd(): void {
+  tone({ freq: 660, freqEnd: 330, type: 'sine', dur: 0.18, gain: 0.035, attack: 0.01 })
+  tone({ freq: 1320, type: 'sine', dur: 0.08, gain: 0.014, delay: 0.01 })
+}
+
 /** Play a sound by name (handy for event-driven call sites). */
 export function playSound(name: SoundFxName): void {
   switch (name) {
@@ -242,6 +288,24 @@ export function playSound(name: SoundFxName): void {
       break
     case 'presence':
       playPresence()
+      break
+    case 'grab':
+      playGrab()
+      break
+    case 'drop':
+      playDrop()
+      break
+    case 'windowSnap':
+      playWindowSnap()
+      break
+    case 'calibrateStep':
+      playCalibrateStep()
+      break
+    case 'voiceStart':
+      playVoiceStart()
+      break
+    case 'voiceEnd':
+      playVoiceEnd()
       break
     default:
       break

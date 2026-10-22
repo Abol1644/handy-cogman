@@ -100,7 +100,17 @@ export default function DynamicIsland({ state, connected, t, lang, onToggleLang,
           ? t.status.shutter
           : mode === 'SHUTDOWN_COUNTDOWN'
             ? t.status.shutdown
-            : t.status.standby
+            : mode === 'WINDOW'
+              ? t.window.title
+              : mode === 'CLIPBOARD'
+                ? t.clipboard.title
+                : mode === 'CALIBRATION'
+                  ? t.calibration.title
+                  : mode === 'VOICE'
+                    ? t.voice.title
+                    : mode === 'DEBUG'
+                      ? t.debug.title
+                      : t.status.standby
 
   return (
     <div className="pointer-events-none fixed inset-x-0 top-0 z-50 flex flex-col items-center">

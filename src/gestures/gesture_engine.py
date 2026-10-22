@@ -105,6 +105,25 @@ class GestureEngine:
         }
 
     # ------------------------------------------------------------------ #
+    # Calibration (v2.0)
+    # ------------------------------------------------------------------ #
+    def apply_calibration(self, profile: dict) -> None:
+        """Adopt the user's calibrated EMA alpha + pinch mapping range."""
+        try:
+            alpha = float(profile.get("ema_alpha", self.alpha))
+        except Exception:
+            alpha = self.alpha
+        self.alpha = max(0.05, min(0.95, alpha))
+        try:
+            touch = float(profile.get("pinch_touch_ratio", 0.28))
+        except Exception:
+            touch = 0.28
+        # The 0..100 mapping range scales with the user's pinch geometry.
+        scale = max(0.5, min(2.0, touch / 0.28))
+        self.pinch_min_ratio = 0.04 * scale
+        self.pinch_max_ratio = 0.30 * scale
+
+    # ------------------------------------------------------------------ #
     # Helpers
     # ------------------------------------------------------------------ #
     def _map_pinch(self, ratio: float) -> float:

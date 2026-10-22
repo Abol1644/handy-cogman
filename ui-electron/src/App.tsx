@@ -4,6 +4,11 @@ import AppDock from './components/AppDock'
 import VirtualCursor from './components/VirtualCursor'
 import ShutterStudio from './components/ShutterStudio'
 import ShutdownModal from './components/ShutdownModal'
+import WindowSwitcher from './components/WindowSwitcher'
+import ClipboardRing from './components/ClipboardRing'
+import CalibrationWizard from './components/CalibrationWizard'
+import DebugDashboard from './components/DebugDashboard'
+import VoicePill from './components/VoicePill'
 import { Lang, getDict, detectInitialLang } from './i18n'
 import { playClick, resumeAudio, setSoundFxEnabled } from './utils/soundFx'
 
@@ -126,10 +131,17 @@ export default function App() {
       else if (k === 'v') { send({ action: 'toggle_control' }); e.preventDefault() }
       else if (k === 's') { send({ action: 'start_shutter' }); e.preventDefault() }
       else if (k === 'c') { send({ action: 'toggle_vision' }); e.preventDefault() }
+      else if (k === 'w') { send({ action: 'toggle_window_mode' }); e.preventDefault() }
+      else if (k === 'b') { send({ action: 'toggle_air_clipboard' }); e.preventDefault() }
+      else if (k === 'k') { send({ action: 'start_calibration' }); e.preventDefault() }
+      else if (k === 'd') { send({ action: 'toggle_debug' }); e.preventDefault() }
       else if (e.key === 'Escape') {
         // ESC is contextual: it must never quit the app, only cancel the
         // top-most overlay surface (shutdown countdown first - safety critical).
         if (mode === 'SHUTDOWN_COUNTDOWN') { send({ action: 'cancel_shutdown' }); e.preventDefault() }
+        else if (mode === 'CALIBRATION') { send({ action: 'cancel_calibration' }); e.preventDefault() }
+        else if (mode === 'WINDOW') { send({ action: 'set_mode', mode: 'STANDBY' }); e.preventDefault() }
+        else if (mode === 'CLIPBOARD') { send({ action: 'set_mode', mode: 'STANDBY' }); e.preventDefault() }
         else if (mode === 'SHUTTER') { send({ action: 'cancel_shutter' }); e.preventDefault() }
         else if (mode === 'DOCK') { send({ action: 'set_mode', mode: 'STANDBY' }); e.preventDefault() }
       }
@@ -252,7 +264,7 @@ export default function App() {
   // importantly SHUTDOWN_COUNTDOWN - must capture the mouse so its Cancel
   // button stays physically clickable. CONTROL mode is only a HUD pill, so the
   // desktop must remain clickable while it is active.
-  const PANEL_MODES = ['DOCK', 'SHUTTER', 'SHUTDOWN_COUNTDOWN']
+  const PANEL_MODES = ['DOCK', 'SHUTTER', 'SHUTDOWN_COUNTDOWN', 'WINDOW', 'CLIPBOARD', 'CALIBRATION']
   useEffect(() => {
     const interactive = Boolean(cursor.active || PANEL_MODES.includes(mode))
     ;(window as any).electronAPI?.setIgnoreMouseEvents(!interactive, { forward: true })
@@ -271,6 +283,21 @@ export default function App() {
         )}
         {mode === 'SHUTDOWN_COUNTDOWN' && (
           <ShutdownModal state={state} send={send} handHoverId={handHoverId} t={t} />
+        )}
+        {mode === 'WINDOW' && (
+          <WindowSwitcher state={state} send={send} handHoverId={handHoverId} t={t} cursor={cursor} />
+        )}
+        {mode === 'CLIPBOARD' && (
+          <ClipboardRing state={state} send={send} handHoverId={handHoverId} t={t} cursor={cursor} />
+        )}
+        {mode === 'CALIBRATION' && (
+          <CalibrationWizard state={state} send={send} handHoverId={handHoverId} t={t} />
+        )}
+        {state?.debug?.active === true && (
+          <DebugDashboard state={state} send={send} handHoverId={handHoverId} t={t} />
+        )}
+        {state?.voice?.ptt_active === true && (
+          <VoicePill state={state} send={send} handHoverId={handHoverId} t={t} />
         )}
       </div>
     </ErrorBoundary>

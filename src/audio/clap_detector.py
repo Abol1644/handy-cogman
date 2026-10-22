@@ -135,6 +135,10 @@ class ClapDetector:
         self._last_fire = 0.0
         self._lock = threading.Lock()
 
+        # Live telemetry (consumed by the Debug Dashboard).
+        self.peak_rms = 0.0
+        self.blocks_seen = 0
+
         # Thread / capture state.
         self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
@@ -222,6 +226,9 @@ class ClapDetector:
         # The whole classification + state update runs under the lock so a
         # concurrent reset() can never interleave with it.
         with self._lock:
+            self.blocks_seen += 1
+            if feats["rms"] > self.peak_rms:
+                self.peak_rms = feats["rms"]
             clap = self.is_clap(feats)
             if not clap:
                 # Ambient noise: let the floor follow the room.

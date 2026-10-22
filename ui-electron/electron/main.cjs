@@ -92,6 +92,10 @@ app.whenReady().then(() => {
       { label: 'Shutter Studio', click: () => win && win.webContents.send('cmd', { action: 'start_shutter' }) },
       { label: 'Unlock Vol/Bright', click: () => win && win.webContents.send('cmd', { action: 'toggle_control' }) },
       {
+        label: 'Sleep / Wake Tracking',
+        click: () => win && win.webContents.send('cmd', { action: 'toggle_vision' }),
+      },
+      {
         label: 'Language',
         submenu: [
           { label: 'English (EN)', click: () => win && win.webContents.send('cmd', { action: 'set_language', lang: 'en' }) },
@@ -111,6 +115,8 @@ app.whenReady().then(() => {
     'Alt+M': { action: 'set_mode', mode: 'DOCK' },
     'Alt+V': { action: 'toggle_control' },
     'Alt+S': { action: 'start_shutter' },
+    // v2.0: master tracking toggle (same as a double clap).
+    'Alt+C': { action: 'toggle_vision' },
   };
   for (const [accel, cmd] of Object.entries(shortcuts)) {
     try {

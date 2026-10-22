@@ -5,3 +5,4 @@ comtypes>=1.4
 screen-brightness-control>=0.24
 numpy>=1.26
 websockets>=12.0
+sounddevice>=0.4.6

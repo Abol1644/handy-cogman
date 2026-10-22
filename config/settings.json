@@ -1,3 +1,5 @@
 {
-  "language": "fa"
+  "language": "fa",
+  "vision_enabled": true,
+  "sound_fx_enabled": true
 }

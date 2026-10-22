@@ -1,0 +1,34 @@
+{
+  "id": "plugin_media_zen",
+  "name": "Media Zen (focus flow)",
+  "type": "macro",
+  "target": "",
+  "steps": [
+    {
+      "type": "hotkey",
+      "target": "ctrl+alt+m",
+      "delay_ms": 0,
+      "note": "Focus the media keys overlay"
+    },
+    {
+      "type": "hotkey",
+      "target": "play_pause",
+      "delay_ms": 350,
+      "note": "Pause whatever is playing"
+    },
+    {
+      "type": "system",
+      "target": "toggle_mute",
+      "delay_ms": 250,
+      "note": "Mute the system so nothing interrupts"
+    },
+    {
+      "type": "system",
+      "target": "set_brightness",
+      "params": { "value": 35 },
+      "delay_ms": 150,
+      "note": "Dim the screen into a focus-friendly level"
+    }
+  ],
+  "enabled": true
+}

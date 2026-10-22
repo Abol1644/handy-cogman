@@ -5,6 +5,7 @@ import VirtualCursor from './components/VirtualCursor'
 import ShutterStudio from './components/ShutterStudio'
 import ShutdownModal from './components/ShutdownModal'
 import { Lang, getDict, detectInitialLang } from './i18n'
+import { playClick, resumeAudio, setSoundFxEnabled } from './utils/soundFx'
 
 const WS_URL = 'ws://127.0.0.1:8765'
 const DWELL_MS = 1000
@@ -107,14 +108,24 @@ export default function App() {
     }
   }, [send])
 
-  // In-window keyboard shortcuts (m / v / s / ESC). Global shortcuts (Alt+M/V/S)
-  // cover the case where the overlay does not hold keyboard focus.
+  // In-window keyboard shortcuts (m / v / s / c / ESC). Global shortcuts
+  // (Alt+M/V/S/C) cover the case where the overlay does not hold keyboard
+  // focus.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Never hijack typing inside the Action Studio form fields.
+      const target = e.target as HTMLElement | null
+      if (target) {
+        const tag = (target.tagName || '').toUpperCase()
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) {
+          return
+        }
+      }
       const k = (e.key || '').toLowerCase()
       if (k === 'm') { send({ action: 'set_mode', mode: 'DOCK' }); e.preventDefault() }
       else if (k === 'v') { send({ action: 'toggle_control' }); e.preventDefault() }
       else if (k === 's') { send({ action: 'start_shutter' }); e.preventDefault() }
+      else if (k === 'c') { send({ action: 'toggle_vision' }); e.preventDefault() }
       else if (e.key === 'Escape') {
         // ESC is contextual: it must never quit the app, only cancel the
         // top-most overlay surface (shutdown countdown first - safety critical).
@@ -135,6 +146,24 @@ export default function App() {
       try { localStorage.setItem('ga-lang', serverLang) } catch (e) {}
     }
   }, [state?.settings?.language])
+
+  // v2.0: UI sound FX mute state (persisted by the backend in settings.json)
+  useEffect(() => {
+    const enabled = state?.settings?.sound_fx_enabled
+    if (typeof enabled === 'boolean') setSoundFxEnabled(enabled)
+  }, [state?.settings?.sound_fx_enabled])
+
+  // Web Audio needs a user gesture before it can start: unlock it on the
+  // first interaction of any kind.
+  useEffect(() => {
+    const unlock = () => resumeAudio()
+    window.addEventListener('pointerdown', unlock, { once: true })
+    window.addEventListener('keydown', unlock, { once: true })
+    return () => {
+      window.removeEventListener('pointerdown', unlock)
+      window.removeEventListener('keydown', unlock)
+    }
+  }, [])
 
   useEffect(() => {
     const el = document.documentElement
@@ -157,6 +186,7 @@ export default function App() {
   const fireClick = useCallback((el: HTMLElement | null) => {
     if (!el) return
     actionLockRef.current = performance.now() + ACTION_LOCK_MS
+    playClick()
     try { el.click() } catch (e) {}
     setRippleKey((k) => k + 1)
   }, [])
@@ -232,7 +262,7 @@ export default function App() {
     <ErrorBoundary>
       <div className="app-root">
         <VirtualCursor cursor={cursor} dwell={dwell} rippleKey={rippleKey} />
-        <DynamicIsland state={state} connected={connected} t={t} lang={lang} onToggleLang={toggleLang} handHoverId={handHoverId} />
+        <DynamicIsland state={state} connected={connected} t={t} lang={lang} onToggleLang={toggleLang} handHoverId={handHoverId} send={send} />
         {mode === 'DOCK' && (
           <AppDock state={state} send={send} handHoverId={handHoverId} t={t} />
         )}

@@ -10,10 +10,13 @@ handy-cogman/
     vision/hand_tracker.py      # MediaPipe HandLandmarker wrapper (tasks API). Returns landmarks, handedness, finger states.
     gestures/gesture_engine.py   # Pinch -> 0..100 mapping, EMA smoothing, deadzone, active-state check.
     gestures/custom_gestures.py  # Shutter recorder: scale-invariant features, persistence, matching.
+    audio/clap_detector.py       # v2.0: double-clap wake/sleep detector (sounddevice thread + DSP).
     controllers/system_control.py # AudioController (pycaw), BrightnessController (screen-brightness-control).
     controllers/app_launcher.py   # Index/pinch click detection, launch helpers, system actions.
+    controllers/action_engine.py  # v2.0: action catalogue (hotkey/powershell/url/webhook/macro/plugin).
     controllers/dock_slots.py     # Dock slot config (6 slots) + non-blocking launching.
     bridge/ws_server.py         # Async WebSocket bridge (ws://127.0.0.1:8765).
+  plugins/                      # v2.0 drop-in plugins (*.json / *.py) - auto-discovered.
   ui-electron/                  # Electron + React + Vite + Tailwind + Framer Motion overlay.
   main.py                       # Backend loop, CLI (--check / --diagnose-cam / --backend-only).
   models/hand_landmarker.task   # MediaPipe model (auto-downloaded if missing).
@@ -64,9 +67,19 @@ Pinch distance (thumb tip 4 to index tip 8) maps to 0..100 via ratio to frame wi
 
 ## Shortcuts & Non-Blocking Rules
 - In-window keys: `m` (Dock), `v` (Control Mode), `s` (Shutter Studio).
-- Global shortcuts (Electron `globalShortcut`): `Alt+M`, `Alt+V`, `Alt+S` - required because the overlay loses keyboard focus after an external app launches or when `setIgnoreMouseEvents(true)` is active.
+- Global shortcuts (Electron `globalShortcut`): `Alt+M`, `Alt+V`, `Alt+S`, `Alt+C` - required because the overlay loses keyboard focus after an external app launches or when `setIgnoreMouseEvents(true)` is active.
 - NEVER launch apps synchronously in the camera/gesture loop: use `launch_detached_async()` (background thread + `DETACHED_PROCESS`).
 - After any action: reset the click lock (`_reset_click_lock()`) so the dwell timer / anchor / tap detector cannot stay stuck.
+
+## v2.0 Sprint 1 Additions
+- **Double-Clap Master Toggle** (`src/audio/clap_detector.py`): `sounddevice` thread sampling 20 ms blocks at 16 kHz. A clap = energy ratio over an adaptive noise floor AND crest factor AND a broadband (HF) ratio AND a sharp attack vs. the previous block. Two transients 0.18-0.65 s apart fire `on_double_clap` (1.5 s cooldown). The callback only pushes into a `queue.Queue` - the gesture loop owns the state transition.
+- **Master tracking state** `vision_enabled`: persisted in `config/settings.json`, toggled by double-clap / `Alt+C` / `C` / tray. When `False` the loop SKIPS `tracker.process(frame)` entirely (CPU/battery saving) and streams `vision_enabled: false` + a `clap_event` (`{"type": "sleep"|"wake", "id": <monotonic counter>}`) to the UI.
+- **Action Engine** (`src/controllers/action_engine.py`): 7 types - `builtin`, `hotkey` (Windows `SendInput`, chord strings like `ctrl+shift+esc`), `powershell` (detached `Popen`), `url` (scheme allow-list), `webhook` (async `urllib` on a worker thread), `macro` (ordered steps + `delay_ms`), `python_plugin` (`run(context)` from `plugins/*.py`). `dry_run=True` makes every execution a no-op plan (used by `--check`).
+- **Plugin discovery**: `plugins/*.json` (one action, a list, or `{"actions": [...]}`) and `plugins/*.py` (module-level `run(context)`) are auto-loaded. User actions live in `config/custom_actions.json`.
+- **New WebSocket commands**: `toggle_vision`, `set_vision`, `set_sound_fx`, `create_action`, `delete_action`, `test_action`, `reload_plugins`. `start_shutter` now accepts ANY action id (not just the 5 legacy slots).
+- **UI sound FX** (`ui-electron/src/utils/soundFx.ts`): zero-dependency Web Audio API synth - `playHover`, `playClick`, `playLock`, `playUnlock`, `playClapWake`, `playClapSleep`, `playPresence`. Muted via `sound_fx_enabled` in `config/settings.json`.
+- **Hand-presence pulse** (`DynamicIsland.tsx`): rising edge on `hands.length` (0 -> >=1) triggers a radial cyan/emerald ripple + scale pulse + a soft presence tone.
+- The Action Studio (formerly `ShutterStudio.tsx`) is bilingual FA/EN and must keep the `data-id="shutter-cancel"` / `data-id="shutter-lang"` hit-test hooks (asserted by `--check`).
 
 ## Mandatory Stage-Commit Rule
 - After completing each major phase/stage, create a clean atomic Git commit before starting the next stage.

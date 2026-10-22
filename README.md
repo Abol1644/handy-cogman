@@ -44,6 +44,30 @@ Powered by **MediaPipe** (vision) + **Electron / React / Framer Motion** (overla
 
 ---
 
+## 🧠 v2.0 Platform (Sprint 1)
+
+### 👏 Double-Clap Master Toggle (Wake / Sleep)
+- **Clap twice** in front of the microphone to **sleep** the tracker (MediaPipe inference is skipped entirely → CPU/battery drop) or to **wake** it again.
+- Detection runs on a background `sounddevice` thread: adaptive noise floor + crest factor + broadband "snap" ratio, so speech never false-triggers.
+- Two transients must land **0.18 s – 0.65 s** apart, with a **1.5 s** cooldown.
+- Works without a microphone (the detector simply never fires) and never crashes the gesture loop.
+- Alternative triggers: `Alt+C` (global), `C` (in-window) or **Sleep / Wake Tracking** in the system tray.
+- The Dynamic Island shows a sleeping **moon + zzz** while asleep and flashes a cyan **wake wave** when it wakes.
+
+### 🧩 Action Studio & Plugin Engine
+- The Shutter Studio is now a full **Action Studio** (bilingual FA/EN) with a **"+ New Custom Action"** builder.
+- **7 action types:** `builtin`, `hotkey` (Windows `SendInput`), `powershell` (detached), `url` (scheme allow-list), `webhook` (async HTTP), `macro` (ordered steps + `delay_ms`) and `python_plugin`.
+- Any action — built-in, custom or plugin — can be bound to a hand gesture with the 3-second Shutter countdown.
+- **Drop-in plugins:** put a `.json` or `.py` file into `plugins/` and it is auto-discovered. See [`plugins/README.md`](plugins/README.md).
+- User actions persist in `config/custom_actions.json`; the catalogue is streamed to the UI over the WebSocket.
+
+### 🔊 Tactile UI Sound FX & Hand-Presence Pulse
+- Zero-dependency **Web Audio API** procedural synth (`ui-electron/src/utils/soundFx.ts`): hover tick, pinch-click pop, lock/unlock chords, clap wake/sleep shimmer and a soft presence tone.
+- Muting is persisted as `sound_fx_enabled` in `config/settings.json`.
+- The Dynamic Island emits a **radial cyan/emerald ripple + scale pulse** the moment a hand enters the camera frame, so you *feel* the lock-on.
+
+---
+
 ## 🚀 Getting Started
 
 ### 1. Python backend
@@ -109,13 +133,13 @@ This starts the Python vision backend **and** spawns the real Electron overlay.
 | :--- | :--- |
 | `m` | Toggle the App Dock |
 | `v` / `Space` | Toggle Volume/Brightness control mode |
-| `s` | Open Shutter Studio |
+| `s` | Open the Action Studio |
+| `c` | Toggle hand tracking (sleep / wake) — same as a double clap |
 | `1`–`5` | Pick a gesture slot (in Shutter mode) |
-| `c` | Cancel the current Shutter recording |
 | `Esc` | Cancel shutdown → cancel shutter → close the dock |
-| `Alt+M` / `Alt+V` / `Alt+S` | **Global** dock / control / shutter (work even when the overlay has lost focus) |
+| `Alt+M` / `Alt+V` / `Alt+S` / `Alt+C` | **Global** dock / control / shutter / sleep-wake (work even when the overlay has lost focus) |
 
-**System tray menu:** Open Dock · Shutter Studio · Unlock Vol/Bright · Language (EN / FA) · Quit
+**System tray menu:** Open Dock · Shutter Studio · Unlock Vol/Bright · Sleep / Wake Tracking · Language (EN / FA) · Quit
 
 ---
 
@@ -129,17 +153,24 @@ handy-cogman/
 │   ├── gestures/
 │   │   ├── gesture_engine.py     # Pinch → 0..100 mapping, EMA smoothing, deadzones
 │   │   └── custom_gestures.py    # Shutter recorder: features, persistence, matching
+│   ├── audio/
+│   │   └── clap_detector.py      # Double-clap wake/sleep detector (sounddevice thread + DSP)
 │   ├── controllers/
 │   │   ├── system_control.py     # Audio (pycaw) & Brightness (WMI/DDC) controllers
 │   │   ├── app_launcher.py       # Pinch/tap click detection, launch helpers, system actions
+│   │   ├── action_engine.py      # v2.0 action catalogue: hotkey/powershell/url/webhook/macro/plugins
 │   │   └── dock_slots.py         # Dock slot config (6 slots) + non-blocking launching
 │   └── bridge/
 │       └── ws_server.py          # Async WebSocket bridge (ws://127.0.0.1:8765)
+├── plugins/                      # v2.0 drop-in plugins (.json / .py) — see plugins/README.md
 ├── ui-electron/                   # Electron + React + Vite + Tailwind + Framer Motion
 │   ├── electron/main.cjs          # Transparent, frameless, always-on-top window + tray + shortcuts
 │   ├── electron/preload.cjs       # IPC bridge (click-through, file dialog, commands)
-│   └── src/components/            # DynamicIsland, AppDock, VirtualCursor, ShutterStudio, ShutdownModal
-├── config/                        # apps.json, custom_gestures.json, dock_slots.json, settings.json
+│   └── src/
+│       ├── components/            # DynamicIsland, AppDock, VirtualCursor, ShutterStudio, ShutdownModal
+│       ├── utils/soundFx.ts       # v2.0 procedural Web Audio UI sound engine
+│       └── i18n.ts                # Bilingual FA/EN dictionaries
+├── config/                        # apps.json, custom_gestures.json, custom_actions.json, dock_slots.json, settings.json
 ├── models/                        # Auto-downloaded MediaPipe model
 ├── main.py                        # Entry point: backend loop, WebSocket server, Electron launcher
 └── requirements.txt
@@ -154,7 +185,8 @@ handy-cogman/
 | `config/apps.json` | App-menu entries (Calculator, Notepad, Explorer, Terminal, Browser…) |
 | `config/dock_slots.json` | The 6 dock slots and their assigned applications/icons |
 | `config/custom_gestures.json` | Recorded gesture feature vectors, keyed by binding name |
-| `config/settings.json` | Persisted UI language (`"en"` / `"fa"`) |
+| `config/custom_actions.json` | v2.0 user-created actions (Action Studio) |
+| `config/settings.json` | Persisted UI language (`"en"` / `"fa"`), `sound_fx_enabled`, `vision_enabled` |
 
 ---
 

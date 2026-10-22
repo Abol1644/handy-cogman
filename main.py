@@ -7,8 +7,10 @@ import ctypes
 import json
 import math
 import os
+import queue
 import subprocess
 import sys
+import threading
 import time
 from typing import Optional
 
@@ -24,6 +26,8 @@ from src.gestures.gesture_engine import GestureEngine  # noqa: E402
 from src.gestures.custom_gestures import CustomGestureManager, SHUTTER_SLOTS  # noqa: E402
 from src.controllers.system_control import AudioController, BrightnessController  # noqa: E402
 from src.controllers import dock_slots as dock_slots_cfg  # noqa: E402
+from src.controllers.action_engine import ActionEngine, BUILTIN_ACTIONS  # noqa: E402
+from src.audio.clap_detector import ClapDetector  # noqa: E402
 from src.controllers.app_launcher import (  # noqa: E402
     AppLauncher,
     IndexTapDetector,
@@ -36,6 +40,7 @@ from src.bridge.ws_server import BridgeServer  # noqa: E402
 MODEL_PATH = os.path.join(ROOT, "models", "hand_landmarker.task")
 CONFIG_DIR = os.path.join(ROOT, "config")
 UI_DIR = os.path.join(ROOT, "ui-electron")
+PLUGINS_DIR = os.path.join(ROOT, "plugins")
 
 # Pinch interaction constants (normalised pinch ratio = |thumb tip - index tip| / palm size)
 PINCH_CLOSE_RATIO = 0.28     # tips touching -> click
@@ -275,6 +280,179 @@ def run_check() -> int:
         bright.close()
         return 1
 
+    print("[check] Testing ClapDetector (double-clap wake/sleep)...")
+    try:
+        from src.audio.clap_detector import ClapDetector
+
+        fired = []
+        det = ClapDetector(on_double_clap=lambda: fired.append(1), cooldown=0.0)
+        # Warm the adaptive noise floor up with ambient blocks.
+        t = 0.0
+        for i in range(30):
+            det.feed_block(ClapDetector.synth_silence(seed=i), now=t)
+            t += 0.02
+        clap = ClapDetector.synth_clap()
+        # 1) A single transient must register but NOT fire the toggle.
+        assert det.feed_block(clap, now=t) == "clap"
+        t += 0.02
+        for i in range(13):  # ~0.28 s gap -> inside the 0.18-0.65 s window
+            det.feed_block(ClapDetector.synth_silence(seed=1000 + i), now=t)
+            t += 0.02
+        # 2) The second transient completes the double clap.
+        assert det.feed_block(clap, now=t) == "double"
+        assert len(fired) == 1, fired
+
+        # 3) Voiced speech must never trigger the detector.
+        det2 = ClapDetector(on_double_clap=lambda: fired.append(1), cooldown=0.0)
+        t = 0.0
+        for i in range(30):
+            det2.feed_block(ClapDetector.synth_silence(seed=i), now=t)
+            t += 0.02
+        for i in range(12):
+            assert det2.feed_block(ClapDetector.synth_voice(seed=i), now=t) == ""
+            t += 0.02
+        assert len(fired) == 1, fired
+
+        # 4) Two claps that are too far apart must NOT fire.
+        det3 = ClapDetector(on_double_clap=lambda: fired.append(1), cooldown=0.0)
+        t = 0.0
+        for i in range(30):
+            det3.feed_block(ClapDetector.synth_silence(seed=i), now=t)
+            t += 0.02
+        det3.feed_block(clap, now=t)
+        t += 0.02
+        for i in range(48):  # ~0.98 s gap -> outside the window
+            det3.feed_block(ClapDetector.synth_silence(seed=2000 + i), now=t)
+            t += 0.02
+        det3.feed_block(clap, now=t)
+        assert len(fired) == 1, fired
+
+        # 5) Real microphone hardware must degrade gracefully.
+        hw = ClapDetector()
+        hw.start()
+        time.sleep(0.35)
+        mic_available = hw.available
+        mic_error = hw.error
+        hw.stop()
+        print(f"[check] ClapDetector: OK (mic available={mic_available} error={mic_error})")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[check] ClapDetector: FAIL - {exc}")
+        tracker.close()
+        bright.close()
+        return 1
+
+    print("[check] Testing ActionEngine (actions + plugin engine)...")
+    try:
+        import shutil
+        import tempfile
+        from src.controllers.action_engine import ActionEngine, parse_hotkey
+
+        # --- hotkey chord parsing (Windows SendInput virtual keys) -------
+        assert parse_hotkey("ctrl+shift+esc") == [0x11, 0x10, 0x1B]
+        assert parse_hotkey("win+d") == [0x5B, 0x44]
+        assert parse_hotkey("alt+tab") == [0x12, 0x09]
+        assert parse_hotkey("ctrl+c") == [0x11, 0x43]
+
+        # --- the real project plugins must be auto-discovered ------------
+        live = ActionEngine(config_dir=CONFIG_DIR, plugins_dir=PLUGINS_DIR, dry_run=True)
+        live_ids = {a["id"] for a in live.list_actions()}
+        for builtin in BUILTIN_ACTIONS:
+            assert builtin in live_ids, f"missing builtin {builtin}"
+        assert "plugin_example_webhook" in live_ids, sorted(live_ids)
+        assert "plugin_media_zen" in live_ids, sorted(live_ids)
+        assert "plugin_custom_hello" in live_ids, sorted(live_ids)
+
+        # --- a sandbox engine with its own config + plugins --------------
+        tmpdir = tempfile.mkdtemp()
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        os.makedirs(tmpdir, exist_ok=True)
+        sandbox_plugins = os.path.join(tmpdir, "plugins")
+        os.makedirs(sandbox_plugins, exist_ok=True)
+        with open(os.path.join(sandbox_plugins, "hook.json"), "w", encoding="utf-8") as f:
+            json.dump({"id": "plugin_hook", "name": "Hook", "type": "webhook",
+                       "params": {"url": "https://example.com/hook", "method": "POST"}}, f)
+        with open(os.path.join(sandbox_plugins, "hello.py"), "w", encoding="utf-8") as f:
+            f.write("def run(context):\n    return 'ok:' + str(context.get('action_id'))\n")
+
+        eng = ActionEngine(config_dir=tmpdir, plugins_dir=sandbox_plugins, dry_run=True)
+        ids = {a["id"] for a in eng.list_actions()}
+        assert "plugin_hook" in ids, ids
+        assert "plugin_hello" in ids, ids
+        assert os.path.exists(eng.custom_actions_path) is False
+
+        # --- create + persist a user action ------------------------------
+        hot = eng.create_action({"name": "Task manager", "type": "hotkey",
+                                  "target": "ctrl+shift+esc"})
+        eng.create_action({"name": "Now playing", "type": "url",
+                           "target": "https://example.com/now"})
+        eng.create_action({"name": "Shell", "type": "powershell",
+                           "target": "Get-Date"})
+        eng.create_action({"name": "Ping", "type": "webhook",
+                           "params": {"url": "https://example.com/hook", "method": "POST",
+                                      "payload": {"a": 1}}})
+        eng.create_action({"name": "Flow", "type": "macro", "steps": [
+            {"type": "url", "target": "https://example.com", "delay_ms": 10},
+            {"type": "hotkey", "target": "ctrl+c", "delay_ms": 10},
+        ]})
+        assert os.path.exists(eng.custom_actions_path)
+        reloaded = ActionEngine(config_dir=tmpdir, plugins_dir=sandbox_plugins, dry_run=True)
+        assert hot["id"] in {a["id"] for a in reloaded.list_actions()}
+
+        # --- dry-run execution of every action type ----------------------
+        res = reloaded.execute(hot["id"])
+        assert res["ok"], res
+        assert res["detail"].startswith("dry-run hotkey"), res
+        for spec in reloaded.list_actions():
+            if spec["type"] in ("hotkey", "powershell", "url", "webhook", "macro"):
+                out = reloaded.execute(spec["id"])
+                assert out["ok"], (spec["id"], out)
+        macro_action = [a for a in reloaded.list_actions() if a["type"] == "macro"][0]
+        macro_out = reloaded.execute(macro_action["id"])
+        assert macro_out.get("steps") and len(macro_out["steps"]) == 2, macro_out
+
+        # --- the real python plugin must actually run --------------------
+        live_plugin = ActionEngine(config_dir=CONFIG_DIR, plugins_dir=PLUGINS_DIR)
+        plug = live_plugin.execute("plugin_custom_hello",
+                                    {"source": "test", "action_id": "plugin_custom_hello"})
+        assert plug["ok"], plug
+        assert "hello-plugin" in str(plug.get("output", "")), plug
+
+        # --- safety: a TEST run must never fire shutdown / lock ---------
+        fired = []
+        safe = ActionEngine(config_dir=tmpdir, plugins_dir=sandbox_plugins,
+                            builtin_handler=lambda name: fired.append(name))
+        safe_res = safe.execute("system_shutdown", {}, test_mode=True)
+        assert safe_res["ok"] and safe_res.get("skipped") is True, safe_res
+        safe_res = safe.execute("system_lock", {}, test_mode=True)
+        assert safe_res["ok"] and safe_res.get("skipped") is True, safe_res
+        assert fired == [], fired
+        # ...but a normal (gesture) run does fire them.
+        safe.execute("system_shutdown", {})
+        assert fired == ["system_shutdown"], fired
+
+        # --- a macro with an unknown system target must report failure ---
+        macro_spec = {"name": "Bad macro", "type": "macro", "steps": [
+            {"type": "system", "target": "definitely_not_a_target", "delay_ms": 0}]}
+        bad = safe.create_action(macro_spec)
+        bad_res = safe.execute(bad["id"])
+        assert bad_res["ok"] is False, bad_res
+        assert bad_res.get("failed") == 1, bad_res
+
+        # --- delete + reload plugins -------------------------------------
+        assert reloaded.delete_action(hot["id"]) is True
+        assert reloaded.delete_action("toggle_mute") is False  # builtins are protected
+        assert hot["id"] not in {a["id"] for a in reloaded.list_actions()}
+        info = reloaded.reload_plugins()
+        assert info["ok"], info
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        print(f"[check] ActionEngine: OK ({len(live.list_actions())} actions, "
+              f"{len(live.errors)} plugin errors)")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[check] ActionEngine: FAIL - {exc}")
+        tracker.close()
+        bright.close()
+        return 1
+
     print("[check] Testing fonts, i18n & settings...")
     try:
         fonts_dir = os.path.join(UI_DIR, "src", "assets", "fonts")
@@ -297,13 +475,42 @@ def run_check() -> int:
             css_src = f.read()
         assert "font-family: 'font-fa'" in css_src, "font-fa @font-face missing"
         assert "font-family: 'font-en'" in css_src, "font-en @font-face missing"
-        # Settings persistence round-trip (language).
+
+        # --- v2.0 UI surface: procedural sound FX + Action Studio ---------
+        soundfx_path = os.path.join(UI_DIR, "src", "utils", "soundFx.ts")
+        assert os.path.exists(soundfx_path), "src/utils/soundFx.ts missing"
+        with open(soundfx_path, "r", encoding="utf-8") as f:
+            sfx_src = f.read()
+        for fn in ("playHover", "playClick", "playLock", "playUnlock",
+                   "playClapWake", "playClapSleep", "playPresence"):
+            assert f"export function {fn}" in sfx_src, f"soundFx.ts: missing {fn}"
+        island_path = os.path.join(UI_DIR, "src", "components", "DynamicIsland.tsx")
+        with open(island_path, "r", encoding="utf-8") as f:
+            island_src = f.read()
+        assert "vision_enabled" in island_src, "DynamicIsland: missing vision_enabled"
+        assert "clap_event" in island_src, "DynamicIsland: missing clap_event"
+        assert "handPulse" in island_src or "presence" in island_src.lower(), \
+            "DynamicIsland: missing hand entry pulse"
+        studio_path = os.path.join(UI_DIR, "src", "components", "ShutterStudio.tsx")
+        with open(studio_path, "r", encoding="utf-8") as f:
+            studio_src = f.read()
+        for token in ("create_action", "delete_action", "test_action", "reload_plugins"):
+            assert token in studio_src, f"ShutterStudio: missing {token}"
+        for token in ("hotkey", "powershell", "webhook", "macro", "python_plugin"):
+            assert token in i18n_src, f"i18n.ts: missing action type {token}"
+        assert "sound_fx_enabled" in i18n_src, "i18n.ts: missing sound_fx_enabled"
+
+        # Settings persistence round-trip (language, sound fx, vision).
         import tempfile
         sdir = tempfile.mkdtemp()
         _save_settings(sdir, {"language": "fa"})
         assert _load_settings(sdir).get("language") == "fa"
         _save_settings(sdir, {"language": "en"})
         assert _load_settings(sdir).get("language") == "en"
+        _save_settings(sdir, {"sound_fx_enabled": False, "vision_enabled": False})
+        loaded = _load_settings(sdir)
+        assert loaded.get("sound_fx_enabled") is False
+        assert loaded.get("vision_enabled") is False
         # Non-blocking launcher must return immediately.
         from src.controllers.app_launcher import launch_detached_async
         t0 = time.time()
@@ -394,6 +601,9 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
     custom = CustomGestureManager(path=os.path.join(CONFIG_DIR, "custom_gestures.json"))
     app_launcher = AppLauncher(apps_path=os.path.join(CONFIG_DIR, "apps.json"), dry_run_power=dry_run_power)
 
+    # --- v2.0: extensible action + plugin engine -------------------------
+    action_engine = ActionEngine(config_dir=CONFIG_DIR, plugins_dir=PLUGINS_DIR)
+
     bridge = BridgeServer()
     bridge.start()
     time.sleep(0.5)
@@ -438,8 +648,31 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
 
     settings = _load_settings(CONFIG_DIR)
     language = settings.get("language", "en")
+    # --- v2.0: master tracking toggle (double clap / Alt+C / tray) ------
+    vision_enabled = bool(settings.get("vision_enabled", True))
+    sound_fx_enabled = bool(settings.get("sound_fx_enabled", True))
+    clap_event: Optional[dict] = None
+    clap_event_id = 0
     if not os.path.exists(os.path.join(CONFIG_DIR, "settings.json")):
         _save_settings(CONFIG_DIR, settings)
+
+    # Double-clap detector runs on its own daemon thread and only pushes an
+    # event into this queue - the gesture loop owns the state transition.
+    clap_queue: "queue.Queue[str]" = queue.Queue()
+    # Macro "system" steps are queued from the action worker thread and
+    # applied by the gesture loop (they mutate loop state).
+    system_queue: "queue.Queue[tuple]" = queue.Queue()
+    # Last action result, streamed to the Action Studio.
+    action_result: Optional[dict] = None
+    action_result_id = 0
+    clap_detector = ClapDetector(on_double_clap=lambda: clap_queue.put("double"))
+    try:
+        clap_detector.start()
+        time.sleep(0.35)
+        print(f"[audio] Double-clap detector listening (available={clap_detector.available}"
+              f"{', error=' + str(clap_detector.error) if clap_detector.error else ''}).")
+    except Exception as exc:  # noqa: BLE001 - never fatal
+        print(f"[audio] Double-clap detector unavailable: {exc}")
 
     def _reset_click_lock():
         """Clear any stuck click / dwell / anchor state after an action."""
@@ -455,15 +688,169 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
         except Exception:
             pass
 
+    def _set_vision(enabled: bool, reason: str = "clap") -> None:
+        """Toggle the master tracking state (AWAKE <-> SLEEP)."""
+        nonlocal vision_enabled, clap_event, clap_event_id
+        vision_enabled = bool(enabled)
+        clap_event_id += 1
+        clap_event = {
+            "type": "wake" if vision_enabled else "sleep",
+            "id": clap_event_id,
+            "reason": reason,
+            "at": time.time(),
+        }
+        settings["vision_enabled"] = vision_enabled
+        try:
+            _save_settings(CONFIG_DIR, settings)
+        except Exception:
+            pass
+        print(f"[audio] Tracking {'AWAKE' if vision_enabled else 'SLEEP'} ({reason}).")
+
+    def _toggle_vision(reason: str = "clap") -> None:
+        _set_vision(not vision_enabled, reason)
+
+    def _run_builtin(name: str):
+        """Execute one of the legacy system actions."""
+        nonlocal mode, control_mode_active, last_control_toggle, last_control_activity
+        stamp = time.time()
+        if name == "toggle_app_menu":
+            mode = "DOCK"
+        elif name == "toggle_control_mode":
+            if stamp - last_control_toggle >= 1.2:
+                control_mode_active = not control_mode_active
+                last_control_toggle = stamp
+                last_control_activity = stamp
+        elif name == "system_shutdown":
+            app_launcher.system_actions.start_shutdown()
+            mode = "SHUTDOWN_COUNTDOWN"
+        elif name == "system_lock":
+            app_launcher.system_actions.lock_workstation()
+        elif name == "toggle_mute":
+            audio.set_mute(not audio.get_mute())
+        return name
+
+    def _run_system_step(target: str, params: dict):
+        """Macro `system` step handler (volume / brightness / mute / ...).
+
+        The step is queued and applied by the gesture loop on the next frame:
+        a macro runs on a worker thread and must never mutate the loop state
+        directly.
+        """
+        try:
+            system_queue.put((target, params or {}))
+        except Exception:
+            pass
+        return target
+
+    action_engine.builtin_handler = _run_builtin
+    action_engine.system_handler = _run_system_step
+
+    def _apply_system_step(target: str, params: dict) -> None:
+        """Apply a queued macro system step (runs on the gesture loop)."""
+        nonlocal mode, control_mode_active, last_control_toggle, last_control_activity
+        stamp = time.time()
+        try:
+            if target == "set_volume":
+                audio.set_volume(int(params.get("value", 50)))
+            elif target == "set_brightness":
+                bright.set_brightness(int(params.get("value", 50)))
+            elif target == "set_mute":
+                audio.set_mute(bool(params.get("value", True)))
+            elif target == "toggle_mute":
+                audio.set_mute(not audio.get_mute())
+            elif target == "toggle_control_mode":
+                if stamp - last_control_toggle >= 1.2:
+                    control_mode_active = not control_mode_active
+                    last_control_toggle = stamp
+                    last_control_activity = stamp
+            elif target == "toggle_app_menu":
+                mode = "DOCK"
+            elif target == "system_lock":
+                app_launcher.system_actions.lock_workstation()
+        except Exception:
+            pass
+
+    def _dispatch_action(action_id: str, source: str = "gesture",
+                         test_mode: bool = False) -> None:
+        """Run an action WITHOUT ever blocking the camera/gesture loop.
+
+        Built-ins are fast state mutations and run inline. Everything else
+        (webhooks, macros, powershell, plugins) runs on a worker thread.
+        """
+        nonlocal action_result, action_result_id
+        action = action_engine.get(action_id)
+        if action is None:
+            action_result_id += 1
+            action_result = {"id": action_result_id, "ok": False,
+                             "action": str(action_id), "error": "unknown action"}
+            return
+
+        if action.get("type") == "builtin" and not test_mode:
+            # Fast + mutates loop state -> inline.
+            result = action_engine.execute(action_id, {"source": source,
+                                                       "action_id": action_id})
+            action_result_id += 1
+            action_result = dict(result)
+            action_result["id"] = action_result_id
+            print(f"[backend] Action {action_id}: {result}")
+            return
+
+        def _worker() -> None:
+            nonlocal action_result, action_result_id
+            try:
+                result = action_engine.execute(
+                    action_id, {"source": source, "action_id": action_id},
+                    test_mode=test_mode)
+            except Exception as exc:  # noqa: BLE001
+                result = {"ok": False, "action": action_id, "error": str(exc)}
+            action_result_id += 1
+            result = dict(result)
+            result["id"] = action_result_id
+            action_result = result
+            print(f"[backend] Action {action_id} ({source}): {result}")
+
+        threading.Thread(target=_worker, daemon=True, name="ActionWorker").start()
+
+    def _bindable_slots() -> set:
+        """Every action id that can be bound to a gesture right now."""
+        return set(action_engine.actions.keys()) | set(SHUTTER_SLOTS.values())
+
     # air media tracking
     index_x_history = []
     fist_start = None
     last_media = 0.0
 
+    # Cached action catalogue (rebuilt only when the catalogue changes).
+    actions_cache = action_engine.list_actions()
+    actions_cache_version = action_engine.version
+
     prev_time = time.time()
     try:
         while True:
             now = time.time()
+
+            # --- v2.0: consume double-clap events (wake / sleep) ----------
+            # Drain the whole queue first, then toggle ONCE: two queued
+            # events must not cancel each other out.
+            claps = 0
+            while True:
+                try:
+                    clap_queue.get_nowait()
+                    claps += 1
+                except queue.Empty:
+                    break
+            if claps:
+                _toggle_vision("double_clap")
+                _reset_click_lock()
+
+            # --- v2.0: apply macro system steps queued by action workers ---
+            while True:
+                try:
+                    step_target, step_params = system_queue.get_nowait()
+                except queue.Empty:
+                    break
+                _apply_system_step(step_target, step_params)
+
             # Handle commands. Each command is isolated so a malformed or
             # failing command can NEVER take down the camera/gesture loop.
             for cmd in bridge.drain_commands():
@@ -509,7 +896,9 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                         _reset_click_lock()
                     elif action == "start_shutter":
                         # Accept both `slot` and `slot_name` for robustness.
-                        slot = _shutter_slot_from_cmd(cmd)
+                        # Any known action id (built-in, custom or plugin) can
+                        # be bound to a gesture.
+                        slot = _shutter_slot_from_cmd(cmd, _bindable_slots())
                         if slot:
                             # Start the 3s capture countdown for that binding slot.
                             shutter_selected = slot
@@ -535,6 +924,67 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                             last_control_toggle = now
                             last_control_activity = now
                         _reset_click_lock()
+                    elif action == "toggle_vision":
+                        # v2.0: master tracking toggle (Alt+C / tray menu).
+                        _toggle_vision("shortcut")
+                        _reset_click_lock()
+                    elif action == "set_vision":
+                        _set_vision(bool(cmd.get("enabled", True)), "command")
+                        _reset_click_lock()
+                    elif action == "set_sound_fx":
+                        sound_fx_enabled = bool(cmd.get("enabled", True))
+                        settings["sound_fx_enabled"] = sound_fx_enabled
+                        try:
+                            _save_settings(CONFIG_DIR, settings)
+                        except Exception as exc:  # noqa: BLE001
+                            print(f"[backend] could not persist sound_fx_enabled: {exc}")
+                        _reset_click_lock()
+                    elif action == "create_action":
+                        spec = cmd.get("action_spec") or cmd.get("spec") or {}
+                        try:
+                            created = action_engine.create_action(spec)
+                            print(f"[backend] Action created: {created['id']}")
+                            action_result_id += 1
+                            action_result = {"id": action_result_id, "ok": True,
+                                             "action": created["id"],
+                                             "detail": "created"}
+                        except Exception as exc:  # noqa: BLE001
+                            print(f"[backend] create_action failed: {exc}")
+                            action_result_id += 1
+                            action_result = {"id": action_result_id, "ok": False,
+                                             "error": str(exc)}
+                        _reset_click_lock()
+                    elif action == "delete_action":
+                        target_id = str(cmd.get("id") or cmd.get("action_id") or "")
+                        if action_engine.delete_action(target_id):
+                            # Drop the recorded gesture too, otherwise it would
+                            # keep matching and silently do nothing.
+                            try:
+                                custom.delete_gesture(target_id)
+                            except Exception:
+                                pass
+                            print(f"[backend] Action deleted: {target_id}")
+                            action_result_id += 1
+                            action_result = {"id": action_result_id, "ok": True,
+                                             "action": target_id, "detail": "deleted"}
+                        else:
+                            action_result_id += 1
+                            action_result = {"id": action_result_id, "ok": False,
+                                             "action": target_id,
+                                             "error": "not a deletable action"}
+                        _reset_click_lock()
+                    elif action == "test_action":
+                        target_id = str(cmd.get("id") or cmd.get("action_id") or "")
+                        # test_mode never fires shutdown / lock.
+                        _dispatch_action(target_id, source="test", test_mode=True)
+                        _reset_click_lock()
+                    elif action == "reload_plugins":
+                        info = action_engine.reload_plugins()
+                        print(f"[backend] Plugins reloaded: {info}")
+                        action_result_id += 1
+                        action_result = {"id": action_result_id, "ok": True,
+                                         "detail": f"{info.get('total', 0)} action(s)"}
+                        _reset_click_lock()
                     elif action == "set_language":
                         lang = str(cmd.get("lang", "en")).lower()
                         if lang in ("en", "fa"):
@@ -556,11 +1006,17 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
             # camera
             ret, frame = (cap.read() if cap is not None else (False, None))
             if not ret or frame is None:
+                # No camera (or a dropped frame): keep the bridge alive so
+                # the overlay still receives state and can issue commands.
+                frame = None
+                hands = []
                 time.sleep(0.03)
-                continue
-
-            hands = tracker.process(frame)
-            states = engine.process(hands, frame.shape) if mode == "NORMAL" else {
+            else:
+                # v2.0: when the tracker is asleep we skip MediaPipe inference
+                # entirely - that is where the CPU/battery saving comes from.
+                hands = tracker.process(frame) if vision_enabled else []
+            frame_shape = frame.shape if frame is not None else (480, 640, 3)
+            states = engine.process(hands, frame_shape) if mode == "NORMAL" else {
                 "volume": {"active": False, "value": None, "apply": False},
                 "brightness": {"active": False, "value": None, "apply": False},
             }
@@ -585,25 +1041,15 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                 bri_state = dict(bri_state)
                 bri_state["value"] = b if b >= 0 else 0
 
-            # custom gestures
+            # custom gestures -> action engine (built-ins + custom + plugins)
             if mode == "NORMAL" and hands:
                 for hand in hands:
                     action = custom.match(hand.get("landmarks_norm"), now)
                     if action:
-                        if action == "toggle_control_mode":
-                            if now - last_control_toggle >= 1.2:
-                                control_mode_active = not control_mode_active
-                                last_control_toggle = now
-                                last_control_activity = now
-                        elif action == "toggle_app_menu":
-                            mode = "DOCK"
-                        elif action == "system_shutdown":
-                            app_launcher.system_actions.start_shutdown()
-                            mode = "SHUTDOWN_COUNTDOWN"
-                        elif action == "system_lock":
-                            app_launcher.system_actions.lock_workstation()
-                        elif action == "toggle_mute":
-                            audio.set_mute(not audio.get_mute())
+                        if action in BUILTIN_ACTIONS:
+                            _run_builtin(action)
+                        elif action_engine.has(action):
+                            _dispatch_action(action, source="gesture")
                         break
 
             # auto-lock
@@ -637,6 +1083,12 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                         custom.save_gesture(shutter_selected, avg, metadata={"slot": shutter_selected})
                         shutter_flash_text = "SAVED!"
                         shutter_flash_until = now + 3.0
+                    elif shutter_selected:
+                        # No hand was visible during the countdown - most
+                        # likely the tracker is asleep. Tell the user instead
+                        # of failing silently.
+                        shutter_flash_text = "NO HAND - TRACKING ASLEEP"
+                        shutter_flash_until = now + 3.0
                     shutter_selected = None
                     shutter_deadline = None
                     shutter_features = []
@@ -665,7 +1117,7 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                     fs = hand.get("finger_states") or [False] * 5
                     base_pointer = not (fs[2] or fs[3] or fs[4])
                     lm = hand.get("landmarks_norm") or []
-                    mir_px = [(frame.shape[1] - 1 - x, y) for (x, y) in hand.get("landmarks_px", [])]
+                    mir_px = [(frame_shape[1] - 1 - x, y) for (x, y) in hand.get("landmarks_px", [])]
                     if len(lm) > 8 and len(mir_px) > 8:
                         # --- Pinch ratio: |thumb tip - index tip| / palm size ---
                         pinch_ratio = pinch_ratio_from_pixels(mir_px)
@@ -769,8 +1221,17 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
             if mode == "SHUTTER_COUNTDOWN" and shutter_deadline is not None:
                 shutter_countdown = max(0.0, shutter_deadline - now)
 
-            # bindings
+            # bindings: built-in slots + every custom / plugin action
             bindings = {a: a in custom.gestures for a in SHUTTER_SLOTS.values()}
+            for aid in action_engine.actions.keys():
+                if aid not in bindings:
+                    bindings[aid] = aid in custom.gestures
+
+            # v2.0: the catalogue only changes on create/delete/reload, so it
+            # is cached instead of rebuilt + re-serialised every frame.
+            if actions_cache_version != action_engine.version:
+                actions_cache = action_engine.list_actions()
+                actions_cache_version = action_engine.version
 
             state = {
                 "mode": ui_mode,
@@ -804,15 +1265,32 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                     "dry_run": bool(app_launcher.system_actions.dry_run),
                 },
                 "dock_slots": dock_slot_list,
-                "settings": {"language": language},
+                # v2.0: master tracking state + last double-clap event.
+                "vision_enabled": bool(vision_enabled),
+                "clap_event": clap_event,
+                # v2.0: dynamic action catalogue for the Action Studio.
+                "actions": actions_cache,
+                # v2.0: result of the last action (create/test/delete/reload).
+                "action_result": action_result,
+                "settings": {
+                    "language": language,
+                    "sound_fx_enabled": bool(sound_fx_enabled),
+                    "vision_enabled": bool(vision_enabled),
+                },
             }
             bridge.update_state(state)
 
-            time.sleep(0.016)
+            # Sleep a little longer while the tracker is asleep - the user
+            # explicitly asked for less CPU/battery usage.
+            time.sleep(0.016 if vision_enabled else 0.05)
     except KeyboardInterrupt:
         pass
     finally:
         bridge.stop()
+        try:
+            clap_detector.stop()
+        except Exception:
+            pass
         if cap is not None:
             cap.release()
         tracker.close()
@@ -849,7 +1327,7 @@ def _launch_dock_slot(index, config_dir):
     return dock_slots_cfg.launch_dock_slot(slots[index])
 
 
-def _shutter_slot_from_cmd(cmd):
+def _shutter_slot_from_cmd(cmd, extra_slots=None):
     """Extract the shutter binding slot from a UI command.
 
     The React Shutter Studio sends `slot`; older builds used `slot_name`.
@@ -857,17 +1335,22 @@ def _shutter_slot_from_cmd(cmd):
     Legacy numeric keys ("1".."5") are translated to binding names and only
     known bindings are accepted, so a rogue client cannot pollute
     `config/custom_gestures.json` with junk entries.
+
+    `extra_slots` holds the dynamic action ids (custom actions + plugins) so
+    any action in the Action Studio can be bound to a gesture.
     """
     if not isinstance(cmd, dict):
         return None
-    slot = cmd.get("slot") or cmd.get("slot_name")
+    slot = cmd.get("slot") or cmd.get("slot_name") or cmd.get("action_id")
     if not slot:
         return None
     slot = str(slot)
     slot = SHUTTER_SLOTS.get(slot, slot)
-    if slot not in SHUTTER_SLOTS.values():
-        return None
-    return slot
+    if slot in SHUTTER_SLOTS.values():
+        return slot
+    if extra_slots and slot in extra_slots:
+        return slot
+    return None
 
 
 def _load_settings(config_dir):

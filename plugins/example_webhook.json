@@ -1,0 +1,19 @@
+{
+  "id": "plugin_example_webhook",
+  "name": "Example Webhook",
+  "type": "webhook",
+  "target": "https://example.com/hooks/handy-cogman",
+  "params": {
+    "method": "POST",
+    "headers": {
+      "Content-Type": "application/json",
+      "X-Handy-Cogman": "v2"
+    },
+    "payload": {
+      "source": "handy-cogman",
+      "event": "gesture",
+      "action": "plugin_example_webhook"
+    }
+  },
+  "enabled": true
+}

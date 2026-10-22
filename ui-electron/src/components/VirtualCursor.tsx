@@ -6,34 +6,36 @@ export default function VirtualCursor({ cursor, dwell, rippleKey }: any) {
   const x = (cursor.x || 0.5) * window.innerWidth
   const y = (cursor.y || 0.5) * window.innerHeight
   const pinch = Math.max(0, Math.min(1, cursor.pinch_progress || 0))
-  // The ring shrinks as the thumb + index come together (pinch progress).
-  const r = 26 - 12 * pinch
+  // Dual-ring spatial reticle: outer ring contracts as pinch 0->1, turns cyan/emerald
+  const outerR = 28 - 10 * pinch
+  const outerColor = pinch > 0.7 ? 'rgba(16,185,129,0.9)' : 'rgba(34,211,238,0.75)'
   const circumference = 2 * Math.PI * 26
   return (
     <>
-      {/* Glow halo */}
+      {/* Outer contracting ring */}
       <motion.div
-        className="fixed z-[100] pointer-events-none"
-        animate={{ x: x - 26, y: y - 26 }}
+        className="fixed z-[100] pointer-events-none flex items-center justify-center"
+        animate={{ x: x - 28, y: y - 28 }}
         transition={{ type: 'spring', stiffness: 500, damping: 32 }}
       >
         <div
-          className="w-[52px] h-[52px] rounded-full border-2 border-cyan-300/70"
+          className="rounded-full border-2"
           style={{
-            boxShadow: '0 0 30px rgba(34,211,238,0.75)',
-            transform: `scale(${1 - pinch * 0.45})`,
-            transition: 'transform 0.08s linear',
+            width: `${outerR * 2}px`,
+            height: `${outerR * 2}px`,
+            borderColor: outerColor,
+            boxShadow: `0 0 28px ${outerColor}`,
+            transition: 'width 0.08s linear, height 0.08s linear, border-color 0.15s ease',
           }}
         />
       </motion.div>
-
-      {/* Precision dot */}
+      {/* Inner precision dot */}
       <motion.div
         className="fixed z-[100] pointer-events-none"
         animate={{ x: x - 3, y: y - 3 }}
         transition={{ type: 'spring', stiffness: 700, damping: 35 }}
       >
-        <div className="w-1.5 h-1.5 rounded-full bg-white" />
+        <div className="w-1.5 h-1.5 rounded-full bg-white shadow-[0_0_6px_rgba(255,255,255,0.9)]" />
       </motion.div>
 
       {/* Pinch progress ring: fills as thumb + index close together */}

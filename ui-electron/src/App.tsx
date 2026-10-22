@@ -9,6 +9,7 @@ import ClipboardRing from './components/ClipboardRing'
 import CalibrationWizard from './components/CalibrationWizard'
 import DebugDashboard from './components/DebugDashboard'
 import VoicePill from './components/VoicePill'
+import TutorialOverlay from './components/TutorialOverlay'
 import { Lang, getDict, detectInitialLang } from './i18n'
 import { playClick, resumeAudio, setSoundFxEnabled } from './utils/soundFx'
 
@@ -135,10 +136,12 @@ export default function App() {
       else if (k === 'b') { send({ action: 'toggle_air_clipboard' }); e.preventDefault() }
       else if (k === 'k') { send({ action: 'start_calibration' }); e.preventDefault() }
       else if (k === 'd') { send({ action: 'toggle_debug' }); e.preventDefault() }
+      else if (k === 't') { send({ action: 'start_tutorial' }); e.preventDefault() }
       else if (e.key === 'Escape') {
         // ESC is contextual: it must never quit the app, only cancel the
         // top-most overlay surface (shutdown countdown first - safety critical).
         if (mode === 'SHUTDOWN_COUNTDOWN') { send({ action: 'cancel_shutdown' }); e.preventDefault() }
+        else if (mode === 'TUTORIAL') { send({ action: 'cancel_tutorial' }); e.preventDefault() }
         else if (mode === 'CALIBRATION') { send({ action: 'cancel_calibration' }); e.preventDefault() }
         else if (mode === 'WINDOW') { send({ action: 'set_mode', mode: 'STANDBY' }); e.preventDefault() }
         else if (mode === 'CLIPBOARD') { send({ action: 'set_mode', mode: 'STANDBY' }); e.preventDefault() }
@@ -264,7 +267,7 @@ export default function App() {
   // importantly SHUTDOWN_COUNTDOWN - must capture the mouse so its Cancel
   // button stays physically clickable. CONTROL mode is only a HUD pill, so the
   // desktop must remain clickable while it is active.
-  const PANEL_MODES = ['DOCK', 'SHUTTER', 'SHUTDOWN_COUNTDOWN', 'WINDOW', 'CLIPBOARD', 'CALIBRATION']
+  const PANEL_MODES = ['DOCK', 'SHUTTER', 'SHUTDOWN_COUNTDOWN', 'WINDOW', 'CLIPBOARD', 'CALIBRATION', 'TUTORIAL']
   useEffect(() => {
     const interactive = Boolean(cursor.active || PANEL_MODES.includes(mode))
     ;(window as any).electronAPI?.setIgnoreMouseEvents(!interactive, { forward: true })
@@ -298,6 +301,9 @@ export default function App() {
         )}
         {state?.voice?.ptt_active === true && (
           <VoicePill state={state} send={send} handHoverId={handHoverId} t={t} />
+        )}
+        {mode === 'TUTORIAL' && (
+          <TutorialOverlay state={state} send={send} handHoverId={handHoverId} t={t} cursor={cursor} />
         )}
       </div>
     </ErrorBoundary>

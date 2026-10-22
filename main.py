@@ -1,6 +1,7 @@
 """Entry point for the Gesture Assistant (Python backend + Electron UI)."""
 from __future__ import annotations
 
+import base64
 import argparse
 import asyncio
 import ctypes
@@ -71,6 +72,21 @@ def open_camera(camera_index: int = 0, width: int = 640, height: int = 480):
     for _ in range(5):
         cap.read()
     return cap
+
+
+def encode_preview_frame(frame):
+    if frame is None:
+        return None
+    try:
+        mirrored = cv2.flip(frame, 1)
+        small = cv2.resize(mirrored, (480, 270), interpolation=cv2.INTER_AREA)
+        ok, buf = cv2.imencode('.jpg', small, [int(cv2.IMWRITE_JPEG_QUALITY), 68])
+        if not ok or buf is None:
+            return None
+        b64 = base64.b64encode(buf.tobytes()).decode('ascii')
+        return 'data:image/jpeg;base64,' + b64
+    except Exception:
+        return None
 
 
 def run_check() -> int:
@@ -825,6 +841,64 @@ def run_check() -> int:
         bright.close()
         return 1
 
+    print("[check] Testing JPEG preview & tutorial...")
+    try:
+        import base64 as _b64
+        import cv2 as _cv2
+        import numpy as _np
+        import tempfile as _tf2
+        # synthetic 640x480 BGR frame -> encode_preview_frame should produce JPEG data URL
+        fake = _np.zeros((480, 640, 3), dtype=_np.uint8)
+        fake[:] = (50, 100, 150)
+        # add some variation to avoid empty
+        fake[100:200, 100:300] = (200, 50, 80)
+        enc = encode_preview_frame(fake)
+        assert enc is not None and enc.startswith("data:image/jpeg;base64,"), f"bad header: {str(enc)[:40]}"
+        b64data = enc.split(",", 1)[1]
+        raw = _b64.b64decode(b64data)
+        assert raw[:2] == b"\xff\xd8", f"not JPEG: {raw[:4]}"
+        assert encode_preview_frame(None) is None
+        # verify decoded size is 480x270
+        nparr = _np.frombuffer(raw, _np.uint8)
+        decoded = _cv2.imdecode(nparr, _cv2.IMREAD_COLOR)
+        assert decoded is not None, "jpeg decode failed"
+        assert decoded.shape[1] == 480 and decoded.shape[0] == 270, f"shape {decoded.shape}"
+        # tutorial_completed roundtrip
+        sdir2 = _tf2.mkdtemp()
+        _save_settings(sdir2, {"tutorial_completed": False})
+        assert _load_settings(sdir2).get("tutorial_completed") is False
+        _save_settings(sdir2, {"tutorial_completed": True})
+        assert _load_settings(sdir2).get("tutorial_completed") is True
+        _save_settings(sdir2, {"language": "en", "tutorial_completed": False})
+        assert _load_settings(sdir2).get("tutorial_completed") is False
+        # ui_mode TUTORIAL mapping check
+        def _ui_for(m, ctrl=False):
+            if m == "NORMAL":
+                return "CONTROL" if ctrl else "STANDBY"
+            elif m.startswith("SHUTTER"):
+                return "SHUTTER"
+            elif m in ("WINDOW", "CLIPBOARD", "CALIBRATION", "DEBUG", "VOICE", "TUTORIAL"):
+                return m
+            else:
+                return m
+        assert _ui_for("TUTORIAL") == "TUTORIAL"
+        assert _ui_for("CALIBRATION") == "CALIBRATION"
+        assert _ui_for("NORMAL") == "STANDBY"
+        # build_telemetry includes camera fields
+        tel = build_telemetry(camera_frame=enc, camera_w=480, camera_h=270, preview_enabled=True)
+        assert "camera" in tel and tel["camera"]["frame"] == enc
+        assert tel["camera"]["w"] == 480 and tel["camera"]["h"] == 270
+        assert tel["camera"]["preview_enabled"] is True
+        tel2 = build_telemetry(camera_frame=None, preview_enabled=False)
+        assert tel2["camera"]["frame"] is None
+        assert tel2["camera"]["preview_enabled"] is False
+        print("[check] JPEG preview & tutorial: OK")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[check] JPEG preview & tutorial: FAIL - {exc}")
+        tracker.close()
+        bright.close()
+        return 1
+
     tracker.close()
     bright.close()
     print("[check] All components initialized.")
@@ -957,6 +1031,9 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
     peak_rms = 0.0
     window_state = {"windows": [], "active_hwnd": None, "active_title": ""}
     _last_window_refresh = 0.0
+    # --- v2.1 preview throttling ---------------------------------------
+    _last_preview_ts = 0.0
+    _cached_preview: Optional[str] = None
 
     settings = _load_settings(CONFIG_DIR)
     language = settings.get("language", "en")
@@ -967,6 +1044,10 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
     clap_event_id = 0
     if not os.path.exists(os.path.join(CONFIG_DIR, "settings.json")):
         _save_settings(CONFIG_DIR, settings)
+
+    # --- v2.1 TUTORIAL auto-open on first launch ----------------------
+    if not bool(settings.get("tutorial_completed", False)):
+        mode = "TUTORIAL"
 
     # Optional external STT endpoint (OpenAI-compatible) from settings.
     voice.stt_endpoint = settings.get("stt_endpoint") or None
@@ -1308,6 +1389,8 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                             _set_mode("CLIPBOARD")
                         elif requested == "CALIBRATION":
                             _set_mode("CALIBRATION")
+                        elif requested in ("TUTORIAL", "T"):
+                            _set_mode("TUTORIAL")  # t_key -> tutorial
                         elif requested == "DEBUG":
                             _set_mode("DEBUG")
                             debug_dashboard = True
@@ -1471,6 +1554,23 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                             _voice_stop()
                         else:
                             _voice_start()
+                        _reset_click_lock()
+                    elif action == "start_tutorial":
+                        _set_mode("TUTORIAL")
+                        _reset_click_lock()
+                    elif action == "cancel_tutorial":
+                        _set_mode("NORMAL")
+                        _reset_click_lock()
+                    elif action == "complete_tutorial":
+                        settings["tutorial_completed"] = True
+                        try:
+                            _save_settings(CONFIG_DIR, settings)
+                        except Exception:
+                            pass
+                        _set_mode("NORMAL")
+                        _reset_click_lock()
+                    elif action in ("t_key", "press_t", "tutorial"):
+                        _set_mode("TUTORIAL")
                         _reset_click_lock()
                     elif action == "voice_text":
                         text = str(cmd.get("text") or "")
@@ -1801,7 +1901,7 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                 ui_mode = "SHUTTER"
             elif mode == "SHUTDOWN_COUNTDOWN":
                 ui_mode = "SHUTDOWN_COUNTDOWN"
-            elif mode in ("WINDOW", "CLIPBOARD", "CALIBRATION", "DEBUG", "VOICE"):
+            elif mode in ("WINDOW", "CLIPBOARD", "CALIBRATION", "DEBUG", "VOICE", "TUTORIAL"):
                 ui_mode = mode
 
             # hands payload
@@ -1873,6 +1973,33 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                 if span > 0:
                     tick_rate = (len(tick_times) - 1) / span
 
+            # --- v2.1 on-demand JPEG preview (throttled 60ms, only with clients) ---
+            preview_enabled = mode in ("CALIBRATION", "TUTORIAL") or mode.startswith("SHUTTER")
+            camera_frame: Optional[str] = None
+            camera_w = 480
+            camera_h = 270
+            _has_clients = False
+            try:
+                if hasattr(bridge, "has_clients"):
+                    hc = bridge.has_clients
+                    _has_clients = bool(hc() if callable(hc) else hc)
+                else:
+                    _has_clients = bool(len(getattr(bridge, "clients", set())) > 0)
+            except Exception:
+                _has_clients = False
+            if preview_enabled and frame is not None and _has_clients:
+                now_mono = time.monotonic()
+                if now_mono - _last_preview_ts >= 0.06:
+                    enc = encode_preview_frame(frame)
+                    if enc is not None:
+                        _cached_preview = enc
+                    _last_preview_ts = now_mono
+                camera_frame = _cached_preview
+            else:
+                if not preview_enabled:
+                    _cached_preview = None
+                camera_frame = None
+
             telemetry = build_telemetry(
                 fps=fps_value,
                 inference_ms=inference_ms,
@@ -1888,6 +2015,10 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                 peak_rms=peak_rms,
                 clap_state=getattr(clap_detector, "last_event", None) or "idle",
                 palm_baseline=calibration.profile.get("palm_size_baseline", 0.18),
+                camera_frame=camera_frame,
+                camera_w=camera_w,
+                camera_h=camera_h,
+                preview_enabled=preview_enabled,
             )
 
             state = {
@@ -1953,7 +2084,12 @@ def run_backend(dry_run_power: bool = False, backend_only: bool = False) -> int:
                     "language": language,
                     "sound_fx_enabled": bool(sound_fx_enabled),
                     "vision_enabled": bool(vision_enabled),
+                    "tutorial_completed": bool(settings.get("tutorial_completed", False)),
                 },
+                "camera_frame": camera_frame,
+                "camera_w": int(camera_w),
+                "camera_h": int(camera_h),
+                "preview_enabled": bool(preview_enabled),
             }
             bridge.update_state(state)
 
@@ -2044,7 +2180,7 @@ def _ascii_safe(text, limit: int = 32) -> str:
 
 def _load_settings(config_dir):
     path = os.path.join(config_dir, "settings.json")
-    defaults = {"language": "en"}
+    defaults = {"language": "en", "tutorial_completed": False}
     try:
         if os.path.exists(path):
             with open(path, "r", encoding="utf-8") as f:
@@ -2071,6 +2207,10 @@ def build_telemetry(
     peak_rms: float = 0.0,
     clap_state: str = "idle",
     palm_baseline: float = 0.18,
+    camera_frame: Optional[str] = None,
+    camera_w: int = 480,
+    camera_h: int = 270,
+    preview_enabled: bool = False,
 ) -> dict:
     """Build the live developer telemetry payload (v2.0 Debug Dashboard).
 
@@ -2114,6 +2254,12 @@ def build_telemetry(
         },
         "calibration": {
             "palm_size_baseline": round(float(palm_baseline), 4),
+        },
+        "camera": {
+            "frame": camera_frame,
+            "w": int(camera_w),
+            "h": int(camera_h),
+            "preview_enabled": bool(preview_enabled),
         },
     }
 

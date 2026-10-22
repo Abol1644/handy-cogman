@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import CameraPreview from './CameraPreview'
 import { playClick, playHover } from '../utils/soundFx'
 
 /** Action types a user can create in the Action Studio. */
@@ -29,49 +30,6 @@ function typeLabel(t: any, type: string): string {
 }
 
 export default function ShutterStudio({ state, hands, send, handHoverId, t, lang, onToggleLang }: any) {
-  const canvasRef = useRef<HTMLCanvasElement>(null)
-
-  // ------------------------------------------------------------------ //
-  // Hand skeleton preview
-  // ------------------------------------------------------------------ //
-  useEffect(() => {
-    const canvas = canvasRef.current
-    if (!canvas) return
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return
-    canvas.width = canvas.clientWidth
-    canvas.height = canvas.clientHeight
-    ctx.clearRect(0, 0, canvas.width, canvas.height)
-    const hand = hands?.[0]
-    if (hand?.landmarks) {
-      const pts = hand.landmarks.map((l: any) => ({ x: l.x * canvas.width, y: l.y * canvas.height }))
-      ctx.shadowColor = '#22d3ee'
-      ctx.shadowBlur = 12
-      ctx.strokeStyle = '#67e8f9'
-      ctx.lineWidth = 2.5
-      const connections = [
-        [0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8],
-        [5, 9], [9, 10], [10, 11], [11, 12], [9, 13], [13, 14], [14, 15],
-        [15, 16], [13, 17], [17, 18], [18, 19], [19, 20], [0, 17],
-      ]
-      for (const [a, b] of connections) {
-        if (pts[a] && pts[b]) {
-          ctx.beginPath()
-          ctx.moveTo(pts[a].x, pts[a].y)
-          ctx.lineTo(pts[b].x, pts[b].y)
-          ctx.stroke()
-        }
-      }
-      ctx.shadowBlur = 16
-      for (const pt of pts) {
-        ctx.beginPath()
-        ctx.arc(pt.x, pt.y, 4, 0, Math.PI * 2)
-        ctx.fillStyle = '#a7f3d0'
-        ctx.fill()
-      }
-      ctx.shadowBlur = 0
-    }
-  }, [hands])
 
   const countdown = state?.shutter?.countdown || 0
   const active = state?.shutter?.active
@@ -240,15 +198,12 @@ export default function ShutterStudio({ state, hands, send, handHoverId, t, lang
             {/* Left: hand preview                                     */}
             {/* ------------------------------------------------------ */}
             <div className="w-[320px] shrink-0">
-              <div className="glass-card relative h-[264px] overflow-hidden rounded-2xl">
-                <div className="glass-noise pointer-events-none absolute inset-0 z-0 rounded-2xl opacity-[0.12]" />
-                <canvas ref={canvasRef} className="relative z-10 h-full w-full" />
-                {active && (
-                  <div className="absolute inset-0 z-20 flex items-center justify-center">
-                    <div className="num-fa text-5xl font-bold text-cyan-300">{countdown.toFixed(1)}s</div>
-                  </div>
-                )}
-              </div>
+              <CameraPreview camera_frame={state?.camera_frame || null} hands={hands} t={t} />
+              {active && (
+                <div className="mt-2 text-center">
+                  <span className="num-fa text-3xl font-bold text-cyan-300">{countdown.toFixed(1)}s</span>
+                </div>
+              )}
               {status && (
                 <div className="mt-3 text-sm font-semibold text-emerald-400">
                   {status === 'SAVED!' ? t.shutter.saved : status}

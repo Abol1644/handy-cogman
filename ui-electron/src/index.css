@@ -213,3 +213,72 @@ html.font-fa body, .font-fa {
     0 0 0 3px rgba(34, 211, 238, 0.40),
     0 0 22px rgba(34, 211, 238, 0.45);
 }
+
+/* ------------------------------------------------------------------ */
+/* visionOS Liquid-Glass Design System (v2.1)                         */
+/* Unified tokens for obsidian island + spatial modal + squircles     */
+/* ------------------------------------------------------------------ */
+
+.glass-island {
+  background: rgba(10, 12, 18, 0.82);
+  backdrop-filter: blur(32px) saturate(200%);
+  -webkit-backdrop-filter: blur(32px) saturate(200%);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-bottom-color: rgba(255, 255, 255, 0.06);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 20px 50px rgba(0, 0, 0, 0.55),
+    0 2px 10px rgba(0, 0, 0, 0.35);
+  border-radius: 9999px;
+}
+
+.glass-modal {
+  background: linear-gradient(160deg, rgba(22, 25, 36, 0.88) 0%, rgba(12, 14, 22, 0.92) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-bottom-color: rgba(255, 255, 255, 0.06);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 24px 60px rgba(0, 0, 0, 0.55),
+    0 4px 14px rgba(0, 0, 0, 0.32);
+  backdrop-filter: blur(28px) saturate(190%);
+  -webkit-backdrop-filter: blur(28px) saturate(190%);
+  border-radius: 24px;
+}
+
+.dock-squircle {
+  border-radius: 22px;
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.16) 100%),
+    linear-gradient(180deg, rgba(245, 245, 247, 0.80) 0%, rgba(217, 217, 222, 0.70) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.95),
+    inset 0 -1px 2px rgba(255, 255, 255, 0.35),
+    0 10px 25px rgba(0, 0, 0, 0.30),
+    0 2px 6px rgba(0, 0, 0, 0.18);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  transition: transform 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
+}
+
+.dock-squircle[data-hand-hover='true'],
+.dock-squircle:hover {
+  transform: translateY(-4px) scale(1.1);
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.52) 0%, rgba(255, 255, 255, 0.30) 100%),
+    linear-gradient(180deg, rgba(250, 250, 252, 0.92) 0%, rgba(224, 224, 230, 0.82) 100%);
+  border-color: rgba(255, 255, 255, 0.85);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 1),
+    0 0 0 4px rgba(34, 211, 238, 0.45),
+    0 0 42px rgba(34, 211, 238, 0.50),
+    0 12px 28px rgba(0, 0, 0, 0.34);
+}
+
+.camera-viewport {
+  position: relative;
+  overflow: hidden;
+  border-radius: 16px;
+  background: rgba(0, 0, 0, 0.4);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}

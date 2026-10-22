@@ -107,6 +107,10 @@ class BridgeServer:
         for ws in dead:
             self.clients.discard(ws)
 
+    @property
+    def has_clients(self) -> bool:
+        return bool(self.clients)
+
     def drain_commands(self) -> List[Dict[str, Any]]:
         with self._lock:
             cmds = list(self._commands)

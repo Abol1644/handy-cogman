@@ -155,12 +155,12 @@ export default function DynamicIsland({ state, connected, t, lang, onToggleLang,
           )}
         </AnimatePresence>
 
-        {/* Crisp status capsule at the very top edge */}
+        {/* visionOS obsidian island */}
         <motion.div
           layout
           animate={{ scale: presenceVisible ? [1, 1.055, 1] : 1 }}
           transition={{ duration: 0.55, ease: 'easeOut' }}
-          className={`glass-panel relative z-10 flex items-center gap-3 rounded-full px-5 py-2 ${
+          className={`glass-island relative z-10 flex items-center gap-2 rounded-full px-4 py-2 ${
             visionEnabled ? '' : 'opacity-70'
           }`}
         >
@@ -195,6 +195,30 @@ export default function DynamicIsland({ state, connected, t, lang, onToggleLang,
             {hands > 0 ? `${hands} ${hands > 1 ? t.status.hands : t.status.hand}` : t.status.noHand}
           </span>
           <span className="text-[11px] font-semibold text-white/90">{badgeText}</span>
+
+          {/* Help / Tutorial */}
+          <button
+            data-interactive="true"
+            data-id="tutorial-help"
+            data-hand-hover={handHoverId === 'tutorial-help'}
+            onClick={() => send && send({ action: 'start_tutorial' })}
+            title="?"
+            className="pointer-events-auto rounded-full h-6 w-6 flex items-center justify-center text-[11px] font-bold bg-white/10 text-white/70 hover:text-white hover:bg-white/20"
+          >
+            ?
+          </button>
+
+          {/* Calibrate */}
+          <button
+            data-interactive="true"
+            data-id="calibrate-quick"
+            data-hand-hover={handHoverId === 'calibrate-quick'}
+            onClick={() => send && send({ action: 'start_calibration' })}
+            title="Calibrate"
+            className="pointer-events-auto rounded-full p-1 text-white/70 hover:text-white"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><circle cx="12" cy="12" r="3" /><path d="M12 1v2M12 21v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M1 12h2M21 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4" /></svg>
+          </button>
 
           {/* ---------------- Settings toggles ---------------- */}
           {/* UI sound FX mute (persisted as sound_fx_enabled) */}

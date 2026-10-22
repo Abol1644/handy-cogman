@@ -89,7 +89,7 @@ export default function AppDock({ state, send, handHoverId, t }: any) {
                 animate={hovered ? { scale: 1.14 } : { scale: 1 }}
                 onClick={() => handleClick(i)}
                 title={labels[i]}
-                className="squircle flex h-[96px] w-[96px] items-center justify-center text-zinc-800"
+                className="dock-squircle flex h-[96px] w-[96px] items-center justify-center text-zinc-800"
               >
                 {assigned ? (
                   <img src={assigned} alt={labels[i]} className="h-12 w-12 object-contain" />
@@ -124,7 +124,7 @@ export default function AppDock({ state, send, handHoverId, t }: any) {
         animate={handHoverId === 'dock-close' ? { scale: 1.14 } : { scale: 1 }}
         onClick={() => send({ action: 'set_mode', mode: 'STANDBY' })}
         title={t.dock.close}
-        className="squircle relative mt-[40px] flex h-[72px] w-[72px] items-center justify-center text-zinc-700"
+        className="dock-squircle relative mt-[40px] flex h-[72px] w-[72px] items-center justify-center text-zinc-700"
       >
         <CloseIcon className="h-7 w-7" />
         {handHoverId === 'dock-close' && (

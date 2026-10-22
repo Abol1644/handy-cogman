@@ -116,6 +116,10 @@ app.whenReady().then(() => {
         click: () => win && win.webContents.send('cmd', { action: 'toggle_voice' }),
       },
       {
+        label: 'Interactive Tutorial / راهنمای تعاملی',
+        click: () => win && win.webContents.send('cmd', { action: 'start_tutorial' }),
+      },
+      {
         label: 'Language',
         submenu: [
           { label: 'English (EN)', click: () => win && win.webContents.send('cmd', { action: 'set_language', lang: 'en' }) },
@@ -143,6 +147,7 @@ app.whenReady().then(() => {
     'Alt+K': { action: 'start_calibration' },
     'Alt+D': { action: 'toggle_debug' },
     'Alt+Space': { action: 'toggle_voice' },
+    'Alt+T': { action: 'start_tutorial' },
   };
   for (const [accel, cmd] of Object.entries(shortcuts)) {
     try {
